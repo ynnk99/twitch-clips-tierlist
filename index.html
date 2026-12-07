@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clip Tier List – Twitch Clips ranken</title>
+  <meta name="description" content="Erstelle eine Tier List aus den meistgesehenen Twitch-Clips eines Kanals." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏆</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="config.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">S</span>
+      <div>
+        <h1>Clip Tier List</h1>
+        <p class="sub">Die meistgesehenen Twitch-Clips eines Kanals ranken</p>
+      </div>
+    </div>
+    <div class="auth">
+      <span id="authStatus" class="muted"></span>
+      <button id="loginBtn" class="btn primary">Mit Twitch verbinden</button>
+      <button id="logoutBtn" class="btn ghost" hidden>Abmelden</button>
+      <button id="settingsBtn" class="btn ghost icon" title="Einstellungen" aria-label="Einstellungen">⚙</button>
+    </div>
+  </header>
+
+  <main>
+    <form id="loadForm" class="panel controls" autocomplete="off">
+      <label class="field grow">
+        <span>Kanal</span>
+        <input id="channelInput" name="channel" placeholder="z. B. papaplatte" required />
+      </label>
+
+      <label class="field">
+        <span>Zeitraum</span>
+        <select id="rangeSelect" name="range">
+          <option value="24h">Letzte 24 Stunden</option>
+          <option value="7d" selected>Letzte 7 Tage</option>
+          <option value="30d">Letzte 30 Tage</option>
+          <option value="90d">Letzte 90 Tage</option>
+          <option value="365d">Letzte 12 Monate</option>
+          <option value="all">Gesamte Zeit</option>
+          <option value="custom">Eigener Zeitraum …</option>
+        </select>
+      </label>
+
+      <div id="customRange" class="field-row" hidden>
+        <label class="field"><span>Von</span><input type="date" id="fromInput" /></label>
+        <label class="field"><span>Bis</span><input type="date" id="toInput" /></label>
+      </div>
+
+      <div class="field">
+        <span>Anzahl</span>
+        <div class="seg" id="countSeg">
+          <button type="button" data-count="20">Top 20</button>
+          <button type="button" data-count="50" class="active">Top 50</button>
+          <button type="button" data-count="100">Top 100</button>
+          <input type="number" id="countInput" min="1" max="500" value="50" title="Eigene Anzahl (1–500)" />
+        </div>
+      </div>
+
+      <button type="submit" id="loadBtn" class="btn primary big">Clips laden</button>
+    </form>
+
+    <div id="metaLine" class="meta-line"></div>
+
+    <section class="toolbar" id="toolbar" hidden>
+      <div class="progress" title="Eingeordnet">
+        <div class="progress-bar"><div id="progressFill"></div></div>
+        <span id="progressText"></span>
+      </div>
+      <div class="tools">
+        <button class="btn" id="watchBtn">▶ Unsortierte anschauen</button>
+        <label class="size-ctl" title="Kartengröße">🔍 <input type="range" id="sizeRange" min="96" max="240" step="8" value="144" /></label>
+        <details class="menu">
+          <summary class="btn">Mehr ▾</summary>
+          <div class="menu-list">
+            <button id="imageBtn">🖼 Als Bild speichern</button>
+            <button id="textBtn">📋 Als Text kopieren</button>
+            <button id="exportBtn">⬇ Export (JSON)</button>
+            <button id="importBtn">⬆ Import (JSON)</button>
+            <button id="sortPoolBtn">↕ Pool nach Rang sortieren</button>
+            <button id="addTierBtn">＋ Tier hinzufügen</button>
+            <button id="resetBtn" class="danger">↺ Alle Clips zurück in den Pool</button>
+          </div>
+        </details>
+        <input type="file" id="importFile" accept="application/json" hidden />
+      </div>
+    </section>
+
+    <section id="tierlist" class="tierlist" aria-label="Tier List"></section>
+
+    <section class="panel pool-panel">
+      <div class="pool-head">
+        <h2>Nicht eingeordnet <span id="poolCount" class="pill"></span></h2>
+        <span class="muted small">Klicken zum Anschauen · Ziehen zum Einordnen</span>
+      </div>
+      <div id="pool" class="dropzone pool" data-zone="pool"></div>
+      <div id="emptyState" class="empty">
+        <h3>So funktioniert's</h3>
+        <ol>
+          <li><b>Mit Twitch verbinden</b> (oben rechts) – nötig, weil die Twitch-API einen Login verlangt.</li>
+          <li>Kanal, Zeitraum und Anzahl wählen und auf <b>Clips laden</b> klicken.</li>
+          <li>Clips anklicken, anschauen und direkt per Knopf oder Taste <kbd>1</kbd>–<kbd>9</kbd> einordnen – oder per Drag &amp; Drop in die Tiers ziehen.</li>
+        </ol>
+        <p class="muted small">Deine Tier List wird automatisch im Browser gespeichert.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot muted small">
+    Nicht mit Twitch verbunden oder von Twitch unterstützt. Clips und Thumbnails gehören den jeweiligen Rechteinhabern.
+  </footer>
+
+  <!-- Clip-Viewer -->
+  <dialog id="viewer" class="viewer">
+    <div class="viewer-inner">
+      <div class="viewer-head">
+        <div class="viewer-title">
+          <span id="vRank" class="pill rank"></span>
+          <h3 id="vTitle"></h3>
+        </div>
+        <button class="btn ghost icon" id="vClose" aria-label="Schließen">✕</button>
+      </div>
+      <div class="player-wrap">
+        <button class="nav prev" id="vPrev" title="Vorheriger Clip (←)">‹</button>
+        <div class="player"><iframe id="vFrame" allowfullscreen allow="autoplay; fullscreen" title="Twitch Clip"></iframe></div>
+        <button class="nav next" id="vNext" title="Nächster Clip (→)">›</button>
+      </div>
+      <div id="vInfo" class="viewer-info muted small"></div>
+      <div class="viewer-tiers" id="vTiers"></div>
+      <div class="viewer-foot">
+        <label class="check"><input type="checkbox" id="vAuto" checked /> Nach dem Einordnen automatisch zum nächsten unsortierten Clip</label>
+        <span class="muted small">Tasten: <kbd>1</kbd>–<kbd>9</kbd> einordnen · <kbd>0</kbd> Pool · <kbd>←</kbd><kbd>→</kbd> blättern · <kbd>Esc</kbd> schließen</span>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Tier bearbeiten -->
+  <dialog id="tierDialog" class="small-dialog">
+    <form method="dialog" id="tierForm">
+      <h3>Tier bearbeiten</h3>
+      <label class="field"><span>Name</span><input id="tierName" maxlength="40" /></label>
+      <div class="field">
+        <span>Farbe</span>
+        <div class="swatches" id="swatches"></div>
+      </div>
+      <div class="tier-actions">
+        <button type="button" class="btn" data-act="up">↑ Nach oben</button>
+        <button type="button" class="btn" data-act="down">↓ Nach unten</button>
+        <button type="button" class="btn" data-act="addAbove">＋ Zeile darüber</button>
+        <button type="button" class="btn" data-act="addBelow">＋ Zeile darunter</button>
+        <button type="button" class="btn" data-act="clear">Clips leeren</button>
+        <button type="button" class="btn danger" data-act="delete">Zeile löschen</button>
+      </div>
+      <div class="dialog-foot"><button class="btn primary" value="ok">Fertig</button></div>
+    </form>
+  </dialog>
+
+  <!-- Einstellungen -->
+  <dialog id="settingsDialog" class="small-dialog">
+    <form method="dialog" id="settingsForm">
+      <h3>Einstellungen</h3>
+      <p class="small muted">Für den Zugriff auf die Twitch-API brauchst du eine (kostenlose) Twitch-App. Lege sie unter
+        <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a> an
+        (Client-Typ: <b>Öffentlich</b>) und trage diese OAuth-Redirect-URL ein:</p>
+      <div class="copy-row"><code id="redirectUri"></code><button type="button" class="btn" id="copyRedirect">Kopieren</button></div>
+      <label class="field"><span>Client-ID</span><input id="clientIdInput" placeholder="z. B. abc123…" spellcheck="false" /></label>
+      <p class="small muted" id="clientIdHint"></p>
+      <div class="dialog-foot">
+        <button class="btn ghost" value="cancel">Abbrechen</button>
+        <button class="btn primary" value="save" id="saveSettings">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>
