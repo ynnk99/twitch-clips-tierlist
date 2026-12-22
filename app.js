@@ -46,7 +46,11 @@
   // ---------- State ----------
   const freshTiers = () => DEFAULT_TIERS.map(([label, color]) => ({ id: uid(), label, color, items: [] }));
   let state = readJSON(STORE_KEY) || { meta: null, clips: {}, tiers: freshTiers(), pool: [] };
-  const prefs = Object.assign({ cardSize: 144, autoAdvance: true }, readJSON(PREFS_KEY, {}));
+  const prefs = Object.assign({
+    cardSize: 144, autoAdvance: true,
+    chatEnabled: true, chatChannel: "",
+    voteSeconds: 30, voteMode: "median", voteAutoApply: false, voteAutoStart: false, voteNumbers: true, voteAnnounce: false,
+  }, readJSON(PREFS_KEY, {}));
   const save = () => writeJSON(STORE_KEY, state);
   const savePrefs = () => writeJSON(PREFS_KEY, prefs);
 
@@ -69,7 +73,8 @@
 
   function login() {
     if (!clientId()) { openSettings(); toast("Bitte zuerst die Client-ID deiner Twitch-App eintragen."); return; }
-    const p = new URLSearchParams({ client_id: clientId(), redirect_uri: redirectUri(), response_type: "token", scope: "", state: uid() });
+    const scope = prefs.voteAnnounce ? "user:write:chat" : "";
+    const p = new URLSearchParams({ client_id: clientId(), redirect_uri: redirectUri(), response_type: "token", scope, state: uid() });
     sessionStorage.setItem("ctl.oauthState", p.get("state"));
     location.href = `https://id.twitch.tv/oauth2/authorize?${p}`;
   }
@@ -101,7 +106,7 @@
       if (!r.ok) return null;
       const info = await r.json();
       const cur = readJSON(TOKEN_KEY) || {};
-      writeJSON(TOKEN_KEY, { ...cur, login: info.login });
+      writeJSON(TOKEN_KEY, { ...cur, login: info.login, userId: info.user_id, scopes: info.scopes || [] });
       return info;
     } catch { return null; }
   }
@@ -363,6 +368,7 @@
 
   function openViewer(id) {
     if (!state.clips[id]) return;
+    if (vote && vote.clipId !== id) cancelVote(true);
     currentId = id;
     const c = state.clips[id];
     $("#vRank").textContent = `#${c.rank}`;
@@ -379,8 +385,18 @@
     );
     renderViewerTiers();
     $("#vAuto").checked = prefs.autoAdvance;
-    if (!viewer.open) viewer.showModal();
+    if (!viewer.open) {
+      if (prefs.chatEnabled) {
+        $("#viewerChatSlot").append($("#chatPanel"));
+        $("#viewerChatSlot").hidden = false;
+        viewer.classList.add("with-chat");
+      }
+      viewer.showModal();
+      chat.scrollToBottom();
+    }
     viewer.focus();
+    renderVote();
+    if (prefs.voteAutoStart && !vote && tierOf(id) === -1 && chat.connected) setTimeout(() => { if (currentId === id && !vote) startVote(); }, 400);
   }
 
   function renderViewerTiers() {
@@ -396,6 +412,7 @@
 
   function assign(id, tierIndex) {
     if (!id) return;
+    if (vote && vote.clipId === id) cancelVote(true);
     const wasUnranked = tierOf(id) === -1;
     detach(id);
     if (tierIndex < 0) insertIntoPoolByRank(id);
@@ -413,7 +430,7 @@
 
   function nextUnranked(afterId) {
     if (!state.pool.length) return null;
-    const r = state.clips[afterId]?.rank ?? 0;
+    const r = (state.clips[afterId] && state.clips[afterId].rank) || 0;
     const sorted = [...state.pool].sort((a, b) => state.clips[a].rank - state.clips[b].rank);
     return sorted.find((x) => state.clips[x].rank > r) || sorted[0];
   }
@@ -427,7 +444,15 @@
   function closeViewer() {
     if (viewer.open) viewer.close();
   }
-  viewer.addEventListener("close", () => { $("#vFrame").src = "about:blank"; currentId = null; });
+  viewer.addEventListener("close", () => {
+    $("#vFrame").src = "about:blank";
+    currentId = null;
+    cancelVote(true);
+    $("#chatHome").append($("#chatPanel"));
+    $("#viewerChatSlot").hidden = true;
+    viewer.classList.remove("with-chat");
+    chat.scrollToBottom();
+  });
   viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
   $("#vClose").onclick = closeViewer;
   $("#vPrev").onclick = () => step(-1);
@@ -438,8 +463,256 @@
     if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "0") assign(currentId, -1);
+    else if (e.key === "v" || e.key === "V") { if (vote && !vote.done) finishVote(); else startVote(); }
     else if (/^[1-9]$/.test(e.key) && state.tiers[+e.key - 1]) assign(currentId, +e.key - 1);
   });
+
+
+  // ---------- Chat ----------
+  const chat = new window.TwitchChat({
+    list: $("#chatList"),
+    moreBtn: $("#chatMore"),
+    helix: (path, params) => (token() && clientId() ? helix(path, params) : Promise.reject(new Error("kein Login"))),
+    onStatus: (st, text) => {
+      const dot = $("#chatDot");
+      dot.className = `dot ${st}`;
+      dot.title = text;
+      renderVote();
+    },
+    onMessage: (m) => registerVote(m),
+  });
+
+  function applyChatVisibility() {
+    $("#chatHome").hidden = !prefs.chatEnabled;
+    $("#chatToggle").classList.toggle("primary", prefs.chatEnabled);
+    if (prefs.chatEnabled && prefs.chatChannel && !chat.channel) chat.connect(prefs.chatChannel);
+    if (!prefs.chatEnabled) chat.disconnect();
+  }
+  function connectChat(channel) {
+    channel = (channel || "").trim().replace(/^https?:\/\/(www\.)?twitch\.tv\//i, "").replace(/[/?#].*$/, "").replace(/^[@#]/, "").toLowerCase();
+    if (!channel) return;
+    prefs.chatChannel = channel;
+    savePrefs();
+    $("#chatChannel").value = channel;
+    if (prefs.chatEnabled) chat.connect(channel);
+  }
+  $("#chatForm").addEventListener("submit", (e) => { e.preventDefault(); connectChat($("#chatChannel").value); });
+  $("#chatToggle").onclick = () => { prefs.chatEnabled = !prefs.chatEnabled; savePrefs(); applyChatVisibility(); };
+  $("#chatClose").onclick = () => {
+    if (viewer.open) { viewer.close(); }
+    prefs.chatEnabled = false; savePrefs(); applyChatVisibility();
+  };
+
+  // ---------- Chat-Voting ----------
+  let vote = null; // { clipId, endsAt, votes: Map(login → tierIndex), done, result, applyTimer }
+
+  function voteTokens() {
+    return state.tiers.map((t, i) => (prefs.voteNumbers ? `${t.label}/${i + 1}` : t.label));
+  }
+
+  function parseVote(text) {
+    const t = text.replace(/[\u034f\u200b-\u200d\u2060\u{E0000}]/gu, "").trim()
+      .replace(/[!.?]+$/, "").replace(/\s*-?\s*tier$/i, "").trim().toLowerCase();
+    if (!t || t.length > 40) return null;
+    const i = state.tiers.findIndex((x) => x.label.trim().toLowerCase() === t);
+    if (i >= 0) return i;
+    if (prefs.voteNumbers && /^\d{1,2}$/.test(t) && +t >= 1 && +t <= state.tiers.length) return +t - 1;
+    return null;
+  }
+
+  function registerVote(m) {
+    if (!vote || vote.done) return null;
+    const idx = parseVote(m.text);
+    if (idx == null) return null;
+    vote.votes.set(m.userId || m.login, idx); // pro Person zählt die letzte Stimme
+    scheduleVoteRender();
+    return `🗳 ${state.tiers[idx].label}`;
+  }
+
+  let voteRenderQueued = false;
+  function scheduleVoteRender() {
+    if (voteRenderQueued) return;
+    voteRenderQueued = true;
+    requestAnimationFrame(() => { voteRenderQueued = false; renderVote(); });
+  }
+
+  function computeResult(votes) {
+    const vals = [...votes.values()].sort((a, b) => a - b);
+    const n = vals.length;
+    if (!n) return null;
+    const avg = vals.reduce((s, v) => s + v, 0) / n;
+    const med = n % 2 ? vals[(n - 1) / 2] : (vals[n / 2 - 1] + vals[n / 2]) / 2;
+    const value = prefs.voteMode === "avg" ? avg : med;
+    // Runden: bei genau x,5 gewinnt das bessere (höhere) Tier
+    const index = Math.max(0, Math.min(state.tiers.length - 1, Math.ceil(value - 0.5)));
+    return { n, avg, med, value, index };
+  }
+
+  function startVote() {
+    if (!currentId) return;
+    if (!chat.connected) { toast("Der Chat ist nicht verbunden – bitte rechts im Chat einen Kanal eintragen.", "error"); return; }
+    cancelVote(true);
+    const secs = Math.max(5, Math.min(600, +prefs.voteSeconds || 30));
+    vote = { clipId: currentId, endsAt: Date.now() + secs * 1000, votes: new Map(), done: false };
+    vote.timer = setInterval(tickVote, 200);
+    renderVote();
+    const c = state.clips[currentId];
+    announce(`🗳 Voting für Clip #${c.rank} „${c.title.slice(0, 80)}“: Schreibt ${state.tiers.map((t) => t.label).join(", ")}${prefs.voteNumbers ? ` (oder 1–${state.tiers.length})` : ""} in den Chat! ${secs} Sekunden.`);
+  }
+
+  function tickVote() {
+    if (!vote || vote.done) return;
+    if (Date.now() >= vote.endsAt) finishVote();
+    else renderVoteTimer();
+  }
+
+  function finishVote() {
+    if (!vote || vote.done) return;
+    clearInterval(vote.timer);
+    vote.done = true;
+    vote.endsAt = Math.min(vote.endsAt, Date.now());
+    vote.result = computeResult(vote.votes);
+    renderVote();
+    const r = vote.result;
+    if (!r) { announce("Voting beendet – keine Stimmen abgegeben."); return; }
+    const t = state.tiers[r.index];
+    announce(`Ergebnis: ${t.label}-Tier! (${prefs.voteMode === "avg" ? "Durchschnitt" : "Median"} aus ${r.n} ${r.n === 1 ? "Stimme" : "Stimmen"})`);
+    if (prefs.voteAutoApply) {
+      const v = vote;
+      v.applyTimer = setTimeout(() => { if (vote === v) applyVote(); }, 2500);
+      renderVote();
+    }
+  }
+
+  function applyVote() {
+    if (!vote || !vote.result) return;
+    const { clipId, result } = vote;
+    cancelVote(true);
+    assign(clipId, result.index);
+  }
+
+  function cancelVote(silent) {
+    if (!vote) return;
+    clearInterval(vote.timer);
+    clearTimeout(vote.applyTimer);
+    vote = null;
+    renderVote();
+    if (!silent) toast("Voting abgebrochen.");
+  }
+
+  function renderVoteTimer() {
+    if (!vote) return;
+    const left = Math.max(0, vote.endsAt - Date.now());
+    const el2 = $("#voteTimer");
+    if (vote.done) { el2.textContent = "Ende"; el2.className = "vote-timer done"; return; }
+    const s = Math.ceil(left / 1000);
+    el2.textContent = s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${s}s`;
+    el2.className = `vote-timer${s <= 5 ? " low" : ""}`;
+  }
+
+  function renderVote() {
+    const panel = $("#votePanel");
+    const startBtn = $("#voteStart");
+    if (!startBtn) return;
+    const active = vote && vote.clipId === currentId;
+    panel.hidden = !active;
+    viewer.classList.toggle("voting", !!active);
+    startBtn.disabled = !!(vote && !vote.done);
+    startBtn.textContent = vote && vote.done ? "🗳 Nochmal abstimmen" : "🗳 Chat abstimmen lassen";
+    startBtn.title = chat.connected ? "Chat abstimmen lassen (Taste V)" : "Zuerst den Chat verbinden";
+    if (!active) return;
+
+    renderVoteTimer();
+    $("#voteHint").replaceChildren(
+      vote.done ? "Abstimmung beendet." : "Chat, stimmt ab! Schreibt ",
+      ...(vote.done ? [] : voteTokens().flatMap((t, i, a) => [el("b", {}, t), i < a.length - 1 ? " " : ""])),
+    );
+
+    const counts = state.tiers.map(() => 0);
+    vote.votes.forEach((i) => { if (counts[i] != null) counts[i]++; });
+    const max = Math.max(1, ...counts);
+    const live = computeResult(vote.votes);
+    const winner = vote.done && vote.result ? vote.result.index : -1;
+    $("#voteBars").replaceChildren(...state.tiers.map((t, i) =>
+      el("div", { class: `vote-col${i === winner ? " winner" : ""}` },
+        el("div", { class: "count" }, String(counts[i])),
+        el("div", { class: "bar-area" }, el("div", { class: "bar", style: `height:${(counts[i] / max) * 100}%;background:${t.color}` })),
+        el("div", { class: "lbl", style: `background:${t.color}`, title: t.label }, t.label),
+      )));
+
+    const fmt = (v) => v.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+    const tierAt = (v) => state.tiers[Math.max(0, Math.min(state.tiers.length - 1, Math.ceil(v - 0.5)))].label;
+    const stats = $("#voteStats");
+    if (!live) stats.replaceChildren(el("b", {}, "0"), " Stimmen bisher");
+    else {
+      const modeName = prefs.voteMode === "avg" ? "Durchschnitt" : "Median";
+      stats.replaceChildren(
+        el("b", {}, String(live.n)), live.n === 1 ? " Stimme · " : " Stimmen · ",
+        `Median: ${tierAt(live.med)} (${fmt(live.med + 1)}) · Ø ${tierAt(live.avg)} (${fmt(live.avg + 1)})`,
+        vote.done ? el("div", { class: "result" }, `Ergebnis (${modeName}): `, el("b", {}, state.tiers[live.index].label)) : "",
+      );
+    }
+
+    const acts = [];
+    if (!vote.done) {
+      acts.push(el("button", { class: "btn", onclick: finishVote }, "⏹ Jetzt beenden"));
+      acts.push(el("button", { class: "btn ghost", onclick: () => cancelVote(false) }, "Abbrechen"));
+    } else {
+      if (vote.result) acts.push(el("button", { class: "btn primary", onclick: applyVote }, vote.applyTimer ? `Übernehme ${state.tiers[vote.result.index].label} …` : `In ${state.tiers[vote.result.index].label} einordnen`));
+      if (vote.applyTimer) acts.push(el("button", { class: "btn ghost", onclick: () => { clearTimeout(vote.applyTimer); vote.applyTimer = null; renderVote(); } }, "Nicht übernehmen"));
+      acts.push(el("button", { class: "btn ghost", onclick: () => cancelVote(true) }, "Schließen"));
+    }
+    $("#voteActions").replaceChildren(...acts);
+  }
+
+  // Ankündigung im Chat (optional, braucht Scope user:write:chat)
+  let announceWarned = false;
+  async function announce(message) {
+    if (!prefs.voteAnnounce || !chat.roomId) return;
+    const t = readJSON(TOKEN_KEY) || {};
+    if (!t.userId || !(t.scopes || []).includes("user:write:chat")) {
+      if (!announceWarned) { announceWarned = true; toast("Für Chat-Ankündigungen bitte neu mit Twitch verbinden (Schreibrecht fehlt).", "error"); }
+      return;
+    }
+    try {
+      const r = await fetch("https://api.twitch.tv/helix/chat/messages", {
+        method: "POST",
+        headers: { "Client-Id": clientId(), Authorization: `Bearer ${t.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ broadcaster_id: chat.roomId, sender_id: t.userId, message: message.slice(0, 500) }),
+      });
+      const d = await r.json().catch(() => ({}));
+      const sent = d.data && d.data[0];
+      if (!r.ok || (sent && !sent.is_sent)) throw new Error((sent && sent.drop_reason && sent.drop_reason.message) || d.message || r.status);
+    } catch (e) {
+      if (!announceWarned) { announceWarned = true; toast(`Ankündigung im Chat fehlgeschlagen: ${e.message}`, "error"); }
+    }
+  }
+
+  // Voting-Einstellungen
+  $("#voteSeconds").value = prefs.voteSeconds;
+  $("#voteMode").value = prefs.voteMode;
+  $("#voteAutoApply").checked = prefs.voteAutoApply;
+  $("#voteAutoStart").checked = prefs.voteAutoStart;
+  $("#voteNumbers").checked = prefs.voteNumbers;
+  $("#voteAnnounce").checked = prefs.voteAnnounce;
+  $("#voteSeconds").addEventListener("change", (e) => { prefs.voteSeconds = Math.max(5, Math.min(600, Math.round(+e.target.value) || 30)); e.target.value = prefs.voteSeconds; savePrefs(); });
+  $("#voteMode").addEventListener("change", (e) => {
+    prefs.voteMode = e.target.value; savePrefs();
+    if (vote && vote.done) { vote.result = computeResult(vote.votes); }
+    renderVote();
+  });
+  for (const [id, key] of [["voteAutoApply", "voteAutoApply"], ["voteAutoStart", "voteAutoStart"], ["voteNumbers", "voteNumbers"]]) {
+    $(`#${id}`).addEventListener("change", (e) => { prefs[key] = e.target.checked; savePrefs(); renderVote(); });
+  }
+  $("#voteAnnounce").addEventListener("change", (e) => {
+    prefs.voteAnnounce = e.target.checked; savePrefs();
+    announceWarned = false;
+    const t = readJSON(TOKEN_KEY) || {};
+    if (e.target.checked && !(t.scopes || []).includes("user:write:chat")) {
+      if (confirm("Damit die Seite im Chat schreiben darf, musst du dich einmal neu mit Twitch verbinden (Berechtigung „Chat-Nachrichten senden“). Jetzt neu verbinden?\n\nDeine Tier List bleibt erhalten.")) login();
+    }
+  });
+  $("#voteStart").onclick = startVote;
 
   // ---------- Tier bearbeiten ----------
   const tierDialog = $("#tierDialog");
@@ -632,8 +905,12 @@
   fillForm(Object.fromEntries(new URLSearchParams(location.search)));
   render();
 
-  validateToken().then(() => {
+  $("#chatChannel").value = prefs.chatChannel;
+  applyChatVisibility();
+
+  validateToken().then((info) => {
     renderAuth();
+    if (info && !prefs.chatChannel) connectChat(info.login); // Standard: Chat des eingeloggten Kanals
     const pending = sessionStorage.getItem(PENDING_KEY);
     if (pending && token()) {
       sessionStorage.removeItem(PENDING_KEY);
