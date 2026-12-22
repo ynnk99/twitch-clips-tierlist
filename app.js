@@ -37,6 +37,8 @@
     return node;
   }
 
+  const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+
   function toast(msg, type = "") {
     const t = el("div", { class: `toast ${type}` }, msg);
     $("#toasts").append(t);
@@ -45,17 +47,20 @@
 
   // ---------- State ----------
   const freshTiers = () => DEFAULT_TIERS.map(([label, color]) => ({ id: uid(), label, color, items: [] }));
-  let state = readJSON(STORE_KEY) || { meta: null, clips: {}, tiers: freshTiers(), pool: [] };
+  let state = readJSON(STORE_KEY) || { meta: null, clips: {}, tiers: freshTiers(), pool: [], chat: {} };
+  state.chat = state.chat || {}; // Chat-Wertungen: clipId → { tierId, n, avg, med, mode, counts, at }
   const prefs = Object.assign({
     cardSize: 144, autoAdvance: true,
     chatEnabled: true, chatChannel: "",
-    voteSeconds: 30, voteMode: "median", voteAutoApply: false, voteAutoStart: false, voteNumbers: true, voteAnnounce: false,
+    voteSeconds: 30, voteMode: "median", voteBlind: true, voteAutoStart: false, voteNumbers: true, voteAnnounce: false,
+    view: "mine",
   }, readJSON(PREFS_KEY, {}));
   const save = () => writeJSON(STORE_KEY, state);
   const savePrefs = () => writeJSON(PREFS_KEY, prefs);
 
   const allIdsByRank = () => Object.values(state.clips).sort((a, b) => a.rank - b.rank).map((c) => c.id);
   function tierOf(id) { return state.tiers.findIndex((t) => t.items.includes(id)); }
+  function chatTierOf(id) { const r = state.chat[id]; return r ? state.tiers.findIndex((t) => t.id === r.tierId) : -1; }
   function detach(id) {
     state.pool = state.pool.filter((x) => x !== id);
     state.tiers.forEach((t) => (t.items = t.items.filter((x) => x !== id)));
@@ -200,7 +205,7 @@
       login();
       return;
     }
-    const placed = state.tiers.reduce((n, t) => n + t.items.length, 0);
+    const placed = state.tiers.reduce((n, t) => n + t.items.length, 0) + Object.keys(state.chat).length;
     if (placed > 0 && !confirm("Neue Clips laden? Deine aktuelle Einordnung wird ersetzt (Tipp: vorher über „Mehr → Export“ sichern).")) return;
 
     const btn = $("#loadBtn");
@@ -218,6 +223,7 @@
         clips: Object.fromEntries(res.clips.map((c) => [c.id, c])),
         tiers: state.tiers.map((t) => ({ ...t, items: [] })),
         pool: res.clips.map((c) => c.id),
+        chat: {},
       };
       render();
       if (res.clips.length < opts.count) toast(`Nur ${res.clips.length} Clips in diesem Zeitraum gefunden.`);
@@ -235,38 +241,163 @@
   }
 
   // ---------- Rendering ----------
-  function cardEl(id) {
+  const VIEW_TEXT = {
+    mine: null,
+    chat: "💬 Die Chat-Tier-List wird nach jedem Voting automatisch befüllt. Sie lässt sich nicht von Hand verschieben – öffne einen Clip, um neu abstimmen zu lassen.",
+    compare: "⚖ Links deine Wertung, rechts die des Chats. Die kleinen Marker zeigen, wo die jeweils andere Seite den Clip einsortiert hat.",
+  };
+
+  function tierChip(idx, who, extra = "") {
+    const t = state.tiers[idx];
+    if (!t) return null;
+    return el("span", { class: "chip", style: `background:${t.color}`, title: `${who === "chat" ? "Chat" : "Streamer"}: ${t.label}${extra}` },
+      who === "chat" ? "💬" : "👑", t.label);
+  }
+
+  function cardEl(id, opts = {}) {
     const c = state.clips[id];
-    return el("div", { class: "card", "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe` },
+    const chip = opts.chip || null;
+    const r = state.chat[id];
+    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe${r ? `\n💬 ${r.n} Stimmen` : ""}` },
       el("img", { src: c.thumb, alt: "", loading: "lazy", draggable: "false" }),
       el("span", { class: "badge" }, `#${c.rank}`),
-      el("span", { class: "views" }, `👁 ${fmtNum(c.views)}`),
+      el("span", { class: "views" }, opts.votes ? `🗳 ${fmtNum(r.n)}` : `👁 ${fmtNum(c.views)}`),
       el("span", { class: "title" }, c.title),
+      chip,
     );
+  }
+
+  const chatChip = (id) => { const i = chatTierOf(id); return i < 0 ? null : tierChip(i, "chat", ` (${state.chat[id].n} Stimmen)`); };
+  const mineChip = (id) => { const i = tierOf(id); return i < 0 ? null : tierChip(i, "mine"); };
+  const matchClass = (id) => {
+    const a = tierOf(id), b = chatTierOf(id);
+    if (a < 0 || b < 0) return "";
+    return a === b ? "match" : Math.abs(a - b) >= 2 ? "clash" : "";
+  };
+
+  function chatItems(t) {
+    return Object.keys(state.chat)
+      .filter((id) => state.clips[id] && state.chat[id].tierId === t.id)
+      .sort((a, b) => state.chat[a].avg - state.chat[b].avg || state.chat[b].n - state.chat[a].n || state.clips[a].rank - state.clips[b].rank);
+  }
+
+  function tierLabel(t, i, editable) {
+    return el("div", {
+      class: `tier-label${t.label.length > 3 ? " long" : ""}`, style: `background:${t.color}`,
+      title: editable ? "Klicken zum Bearbeiten" : t.label, onclick: editable ? () => openTierDialog(i) : null,
+    }, t.label);
   }
 
   function renderTiers() {
     const root = $("#tierlist");
-    root.replaceChildren(...state.tiers.map((t, i) =>
-      el("div", { class: "tier", "data-tier": t.id },
-        el("div", { class: `tier-label${t.label.length > 3 ? " long" : ""}`, style: `background:${t.color}`, title: "Klicken zum Bearbeiten", onclick: () => openTierDialog(i) }, t.label),
-        el("div", { class: "dropzone", "data-zone": t.id }, t.items.filter((id) => state.clips[id]).map(cardEl)),
-        el("button", { class: "tier-gear", title: "Tier bearbeiten", "aria-label": `Tier ${t.label} bearbeiten`, onclick: () => openTierDialog(i) }, "⚙"),
-      )));
+    const view = prefs.view;
+    root.className = `tierlist view-${view}`;
+    const rows = state.tiers.map((t, i) => {
+      if (view === "chat") {
+        return el("div", { class: "tier", "data-tier": t.id },
+          tierLabel(t, i, true),
+          el("div", { class: "zone" }, chatItems(t).map((id) => cardEl(id, { chip: mineChip(id), votes: true, match: matchClass(id) }))),
+          el("button", { class: "tier-gear", title: "Tier bearbeiten", onclick: () => openTierDialog(i) }, "⚙"));
+      }
+      if (view === "compare") {
+        return el("div", { class: "tier compare", "data-tier": t.id },
+          tierLabel(t, i, false),
+          el("div", { class: "zone mine" }, t.items.filter((id) => state.clips[id]).map((id) => cardEl(id, { chip: chatChip(id), match: matchClass(id) }))),
+          el("div", { class: "zone chat" }, chatItems(t).map((id) => cardEl(id, { chip: mineChip(id), match: matchClass(id) }))));
+      }
+      return el("div", { class: "tier", "data-tier": t.id },
+        tierLabel(t, i, true),
+        el("div", { class: "dropzone", "data-zone": t.id }, t.items.filter((id) => state.clips[id]).map((id) => cardEl(id, { chip: chatChip(id) }))),
+        el("button", { class: "tier-gear", title: "Tier bearbeiten", "aria-label": `Tier ${t.label} bearbeiten`, onclick: () => openTierDialog(i) }, "⚙"));
+    });
+    if (view === "compare") {
+      const who = (readJSON(TOKEN_KEY) || {}).login;
+      rows.unshift(el("div", { class: "tier compare compare-head" },
+        el("div", {}),
+        el("div", {}, `👑 ${who ? who : "Streamer"}`),
+        el("div", {}, "💬 Chat")));
+    }
+    fill(root, ...rows);
+    const banner = $("#viewBanner");
+    banner.hidden = !VIEW_TEXT[view] || !Object.keys(state.clips).length;
+    banner.textContent = VIEW_TEXT[view] || "";
+    $$("#viewTabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   }
 
   function renderPool() {
-    $("#pool").replaceChildren(...state.pool.filter((id) => state.clips[id]).map(cardEl));
     const total = Object.keys(state.clips).length;
     const has = total > 0;
-    $("#poolCount").textContent = has ? state.pool.length : "";
+    const view = prefs.view;
+    const pool = $("#pool");
+    let ids;
+    if (view === "chat") {
+      ids = allIdsByRank().filter((id) => !state.chat[id]);
+      pool.className = "zone pool";
+      $("#poolTitle").textContent = "Noch ohne Chat-Voting";
+      $("#poolHint").textContent = "Klicken zum Anschauen & Abstimmen lassen";
+      fill(pool, ...ids.map((id) => cardEl(id, { chip: mineChip(id) })));
+    } else {
+      ids = state.pool.filter((id) => state.clips[id]);
+      pool.className = "dropzone pool";
+      $("#poolTitle").textContent = "Nicht eingeordnet";
+      $("#poolHint").textContent = "Klicken zum Anschauen · Ziehen zum Einordnen";
+      fill(pool, ...ids.map((id) => cardEl(id, { chip: chatChip(id) })));
+    }
+    $("#poolCount").textContent = has ? ids.length : "";
+    $("#poolPanel").hidden = has && view === "compare";
     $("#emptyState").hidden = has;
-    $("#pool").hidden = !has;
+    pool.hidden = !has;
     $("#toolbar").hidden = !has;
+
     const done = total - state.pool.length;
+    const chatDone = Object.keys(state.chat).filter((id) => state.clips[id]).length;
     $("#progressFill").style.width = has ? `${(done / total) * 100}%` : "0";
-    $("#progressText").textContent = `${done} / ${total} eingeordnet`;
-    $("#watchBtn").disabled = state.pool.length === 0;
+    $("#progressText").textContent = `${done}/${total}`;
+    $("#progressFillChat").style.width = has ? `${(chatDone / total) * 100}%` : "0";
+    $("#progressTextChat").textContent = `${chatDone}/${total}`;
+    $("#watchBtn").disabled = !nextTodo(null);
+  }
+
+  function renderCompare() {
+    const panel = $("#comparePanel");
+    const show = prefs.view === "compare" && Object.keys(state.clips).length > 0;
+    panel.hidden = !show;
+    if (!show) return;
+    const both = allIdsByRank().filter((id) => tierOf(id) >= 0 && chatTierOf(id) >= 0);
+    if (!both.length) {
+      fill(panel, el("p", { class: "muted" }, "Sobald Clips von dir und vom Chat bewertet sind, erscheint hier der Vergleich."));
+      return;
+    }
+    const diffs = both.map((id) => ({ id, mine: tierOf(id), chat: chatTierOf(id), d: chatTierOf(id) - tierOf(id) }));
+    const same = diffs.filter((x) => x.d === 0).length;
+    const meanAbs = diffs.reduce((s, x) => s + Math.abs(x.d), 0) / diffs.length;
+    const meanSigned = diffs.reduce((s, x) => s + x.d, 0) / diffs.length;
+    const fmt1 = (v) => v.toLocaleString("de-DE", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+    const tone = Math.abs(meanSigned) < 0.25 ? "Ihr seid euch im Schnitt ziemlich einig."
+      : meanSigned > 0 ? `Der Chat ist strenger als du – im Schnitt ${fmt1(meanSigned)} Tiers schlechter.`
+      : `Der Chat ist großzügiger als du – im Schnitt ${fmt1(-meanSigned)} Tiers besser.`;
+    const totalVotes = Object.values(state.chat).reduce((s, r) => s + r.n, 0);
+
+    const worst = diffs.filter((x) => x.d !== 0).sort((a, b) => Math.abs(b.d) - Math.abs(a.d) || state.clips[a.id].rank - state.clips[b.id].rank).slice(0, 8);
+    const pill = (idx) => { const t = state.tiers[idx]; return el("span", { class: "tpill", style: `background:${t.color}` }, t.label); };
+
+    fill(panel, 
+      el("div", { class: "stat-grid" },
+        el("div", { class: "stat" }, el("b", {}, `${Math.round((same / both.length) * 100)} %`), el("span", {}, `Übereinstimmung (${same} von ${both.length})`)),
+        el("div", { class: "stat" }, el("b", {}, fmt1(meanAbs)), el("span", {}, "Tiers Abweichung im Schnitt")),
+        el("div", { class: "stat" }, el("b", {}, fmtNum(totalVotes)), el("span", {}, "Chat-Stimmen insgesamt")),
+        el("div", { class: "stat wide" }, el("span", {}, tone)),
+      ),
+      worst.length ? el("h3", { class: "sub-h" }, "🔥 Größte Meinungsverschiedenheiten") : el("p", { class: "muted" }, "✅ Bei allen gemeinsam bewerteten Clips seid ihr euch einig!"),
+      worst.length ? el("div", { class: "clash-list" }, worst.map((x) => {
+        const c = state.clips[x.id];
+        return el("button", { class: "clash-row", onclick: () => openViewer(x.id) },
+          el("img", { src: c.thumb, alt: "" }),
+          el("span", { class: "clash-title" }, el("span", { class: "muted" }, `#${c.rank} `), c.title),
+          el("span", { class: "clash-tiers" }, "👑 ", pill(x.mine), " vs 💬 ", pill(x.chat)),
+          el("span", { class: `clash-d ${x.d > 0 ? "worse" : "better"}` }, `Chat ${Math.abs(x.d)} ${Math.abs(x.d) === 1 ? "Tier" : "Tiers"} ${x.d > 0 ? "schlechter" : "besser"}`));
+      })) : null,
+    );
   }
 
   function renderMeta() {
@@ -275,7 +406,7 @@
     const period = m.range === "custom" || !RANGE_LABELS[m.range]
       ? `${fmtDate(m.start)} – ${fmtDate(new Date(new Date(m.end) - 1))}`
       : RANGE_LABELS[m.range];
-    line.replaceChildren("Top ", el("b", {}, String(m.found)), " Clips von ",
+    fill(line, "Top ", el("b", {}, String(m.found)), " Clips von ",
       el("a", { href: `https://www.twitch.tv/${m.login}/clips`, target: "_blank", rel: "noopener" }, m.channel),
       ` · Zeitraum: ${period} · geladen am ${fmtDate(m.fetchedAt)}`);
   }
@@ -283,8 +414,10 @@
   function render() {
     renderTiers();
     renderPool();
+    renderCompare();
     renderMeta();
     save();
+    if (viewer.open && currentId) renderViewerTiers();
   }
 
   // ---------- Drag & Drop (Pointer-Events: Maus, Touch, Stift) ----------
@@ -295,13 +428,15 @@
     if (!card || e.button !== 0) return;
     if (e.pointerType === "mouse") e.preventDefault();
     const r = card.getBoundingClientRect();
-    drag = { card, id: card.dataset.id, sx: e.clientX, sy: e.clientY, ox: e.clientX - r.left, oy: e.clientY - r.top, w: r.width, h: r.height, started: false };
+    const draggable = !!card.closest(".dropzone");
+    drag = { card, id: card.dataset.id, sx: e.clientX, sy: e.clientY, ox: e.clientX - r.left, oy: e.clientY - r.top, w: r.width, h: r.height, started: false, draggable };
   });
 
   document.addEventListener("pointermove", (e) => {
     if (!drag) return;
     if (!drag.started) {
       if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+      if (!drag.draggable) { drag = null; return; }
       drag.started = true;
       drag.ghost = drag.card.cloneNode(true);
       drag.ghost.classList.add("ghost");
@@ -375,7 +510,7 @@
     $("#vTitle").textContent = c.title;
     $("#vTitle").title = c.title;
     $("#vFrame").src = embedSrc(id);
-    $("#vInfo").replaceChildren(
+    fill($("#vInfo"), 
       el("span", {}, `👁 ${fmtNum(c.views)} Aufrufe`),
       el("span", {}, `⏱ ${fmtDur(c.duration)}`),
       c.game ? el("span", {}, `🎮 ${c.game}`) : null,
@@ -396,43 +531,85 @@
     }
     viewer.focus();
     renderVote();
-    if (prefs.voteAutoStart && !vote && tierOf(id) === -1 && chat.connected) setTimeout(() => { if (currentId === id && !vote) startVote(); }, 400);
+    if (prefs.voteAutoStart && !vote && !state.chat[id] && chat.connected) setTimeout(() => { if (currentId === id && !vote) startVote(); }, 400);
   }
 
+  const blindActive = () => !!(vote && vote.clipId === currentId && !vote.done && prefs.voteBlind);
+
   function renderViewerTiers() {
-    const cur = tierOf(currentId);
-    $("#vTiers").replaceChildren(
+    if (!currentId) return;
+    const blind = blindActive();
+    const cur = blind ? -2 : tierOf(currentId);
+    fill($("#vTiers"), 
       ...state.tiers.map((t, i) => el("button", {
         class: `tier-btn${cur === i ? " current" : ""}`, style: `background:${t.color}`, title: `In ${t.label} einordnen${i < 9 ? ` (Taste ${i + 1})` : ""}`,
         onclick: () => assign(currentId, i),
       }, t.label, i < 9 ? el("small", {}, String(i + 1)) : null)),
       el("button", { class: `tier-btn pool-btn${cur === -1 ? " current" : ""}`, title: "Zurück in den Pool (Taste 0)", onclick: () => assign(currentId, -1) }, "Pool", el("small", {}, "0")),
+      blind ? el("span", { class: "blind-note" }, vote.streamerPick != null ? "🔒 Deine Wahl ist gespeichert – wird nach dem Voting aufgedeckt" : "🙈 Blind-Wertung: deine Wahl bleibt bis zum Ende verdeckt") : null,
+    );
+
+    const r = state.chat[currentId];
+    const ci = chatTierOf(currentId);
+    const box = $("#vChat");
+    if (!r || ci < 0) {
+      fill(box, el("span", { class: "muted" }, vote && vote.clipId === currentId && !vote.done ? "Voting läuft …" : "Noch kein Chat-Voting für diesen Clip"));
+      return;
+    }
+    const t = state.tiers[ci];
+    const mine = tierOf(currentId);
+    fill(box, 
+      el("span", { class: "tier-btn static", style: `background:${t.color}` }, t.label),
+      el("span", { class: "muted small" }, `${fmtNum(r.n)} ${r.n === 1 ? "Stimme" : "Stimmen"} · ${r.mode === "avg" ? "Durchschnitt" : "Median"}`),
+      !blindActive() && mine >= 0 ? el("span", { class: `verdict ${mine === ci ? "ok" : ""}` }, verdictText(mine, ci)) : null,
+      mine !== ci && !blindActive() ? el("button", { class: "btn ghost small-btn", onclick: () => { placeStreamer(currentId, ci); toast(`Chat-Wertung ${t.label} in deine Liste übernommen.`); } }, "In meine Liste übernehmen") : null,
+      el("button", { class: "btn ghost small-btn", title: "Chat-Wertung für diesen Clip löschen", onclick: () => { delete state.chat[currentId]; render(); } }, "✕"),
     );
   }
 
-  function assign(id, tierIndex) {
-    if (!id) return;
-    if (vote && vote.clipId === id) cancelVote(true);
-    const wasUnranked = tierOf(id) === -1;
+  function verdictText(mine, chatIdx) {
+    const d = chatIdx - mine;
+    if (d === 0) return "✅ Einig!";
+    const n = Math.abs(d);
+    return `${d > 0 ? "😤 Chat sieht's" : "😇 Chat sieht's"} ${n} ${n === 1 ? "Tier" : "Tiers"} ${d > 0 ? "schlechter" : "besser"}`;
+  }
+
+  // Nur die Streamer-Liste verändern (ohne Weiterblättern)
+  function placeStreamer(id, tierIndex) {
     detach(id);
     if (tierIndex < 0) insertIntoPoolByRank(id);
     else state.tiers[tierIndex].items.push(id);
     render();
-    if (tierIndex >= 0 && prefs.autoAdvance) {
-      const next = nextUnranked(id);
-      if (next) openViewer(next);
-      else { closeViewer(); toast("🎉 Alle Clips eingeordnet!"); }
-    } else {
-      renderViewerTiers();
-      if (tierIndex >= 0 && wasUnranked) toast(`In ${state.tiers[tierIndex].label} eingeordnet.`);
-    }
   }
 
-  function nextUnranked(afterId) {
-    if (!state.pool.length) return null;
+  // Einordnen durch den Streamer (Knopf, Taste)
+  function assign(id, tierIndex) {
+    if (!id) return;
+    const running = vote && vote.clipId === id && !vote.done;
+    if (running && prefs.voteBlind) {
+      vote.streamerPick = tierIndex >= 0 ? tierIndex : null; // verdeckt merken
+      renderViewerTiers();
+      return;
+    }
+    const wasUnranked = tierOf(id) === -1;
+    placeStreamer(id, tierIndex);
+    if (tierIndex >= 0 && prefs.autoAdvance && !running && !(vote && vote.clipId === id && vote.done)) advanceFrom(id);
+    else if (tierIndex >= 0 && prefs.autoAdvance && vote && vote.clipId === id && vote.done) scheduleAdvance(1200);
+    else if (tierIndex >= 0 && wasUnranked && !running) toast(`In ${state.tiers[tierIndex].label} eingeordnet.`);
+  }
+
+  // Ein Clip ist "offen", wenn du ihn noch nicht eingeordnet hast – oder (bei Auto-Voting) der Chat noch nicht abgestimmt hat
+  const isTodo = (id) => tierOf(id) === -1 || (prefs.voteAutoStart && !state.chat[id]);
+  function nextTodo(afterId) {
+    const ids = allIdsByRank().filter((x) => x !== afterId && isTodo(x));
+    if (!ids.length) return null;
     const r = (state.clips[afterId] && state.clips[afterId].rank) || 0;
-    const sorted = [...state.pool].sort((a, b) => state.clips[a].rank - state.clips[b].rank);
-    return sorted.find((x) => state.clips[x].rank > r) || sorted[0];
+    return ids.find((x) => state.clips[x].rank > r) || ids[0];
+  }
+  function advanceFrom(id) {
+    const next = nextTodo(id);
+    if (next) openViewer(next);
+    else { closeViewer(); toast("🎉 Alle Clips sind bewertet!"); }
   }
 
   function step(dir) {
@@ -458,8 +635,10 @@
   $("#vPrev").onclick = () => step(-1);
   $("#vNext").onclick = () => step(1);
   $("#vAuto").onchange = (e) => { prefs.autoAdvance = e.target.checked; savePrefs(); };
-  viewer.addEventListener("keydown", (e) => {
-    if (e.target.matches("input, textarea")) return;
+  document.addEventListener("keydown", (e) => {
+    if (!viewer.open || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.matches && e.target.matches("input, textarea, select")) return;
+    if ($("#tierDialog").open || $("#settingsDialog").open) return;
     if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "0") assign(currentId, -1);
@@ -504,7 +683,7 @@
   };
 
   // ---------- Chat-Voting ----------
-  let vote = null; // { clipId, endsAt, votes: Map(login → tierIndex), done, result, applyTimer }
+  let vote = null; // { clipId, endsAt, votes: Map(user → tierIndex), done, result, streamerPick, advanceTimer }
 
   function voteTokens() {
     return state.tiers.map((t, i) => (prefs.voteNumbers ? `${t.label}/${i + 1}` : t.label));
@@ -553,9 +732,10 @@
     if (!chat.connected) { toast("Der Chat ist nicht verbunden – bitte rechts im Chat einen Kanal eintragen.", "error"); return; }
     cancelVote(true);
     const secs = Math.max(5, Math.min(600, +prefs.voteSeconds || 30));
-    vote = { clipId: currentId, endsAt: Date.now() + secs * 1000, votes: new Map(), done: false };
+    vote = { clipId: currentId, endsAt: Date.now() + secs * 1000, votes: new Map(), done: false, streamerPick: null };
     vote.timer = setInterval(tickVote, 200);
     renderVote();
+    renderViewerTiers();
     const c = state.clips[currentId];
     announce(`🗳 Voting für Clip #${c.rank} „${c.title.slice(0, 80)}“: Schreibt ${state.tiers.map((t) => t.label).join(", ")}${prefs.voteNumbers ? ` (oder 1–${state.tiers.length})` : ""} in den Chat! ${secs} Sekunden.`);
   }
@@ -572,31 +752,52 @@
     vote.done = true;
     vote.endsAt = Math.min(vote.endsAt, Date.now());
     vote.result = computeResult(vote.votes);
+    const id = vote.clipId;
+
+    // 1) Chat-Ergebnis automatisch in die Chat-Tier-List
+    if (vote.result) saveChatResult(id, vote);
+    // 2) Verdeckte Streamer-Wahl aufdecken
+    if (vote.streamerPick != null) { placeStreamer(id, vote.streamerPick); vote.revealed = true; }
+    render();
     renderVote();
+
     const r = vote.result;
     if (!r) { announce("Voting beendet – keine Stimmen abgegeben."); return; }
     const t = state.tiers[r.index];
-    announce(`Ergebnis: ${t.label}-Tier! (${prefs.voteMode === "avg" ? "Durchschnitt" : "Median"} aus ${r.n} ${r.n === 1 ? "Stimme" : "Stimmen"})`);
-    if (prefs.voteAutoApply) {
-      const v = vote;
-      v.applyTimer = setTimeout(() => { if (vote === v) applyVote(); }, 2500);
-      renderVote();
-    }
+    const mine = tierOf(id);
+    let msg = `Chat sagt: ${t.label}-Tier! (${prefs.voteMode === "avg" ? "Durchschnitt" : "Median"} aus ${r.n} ${r.n === 1 ? "Stimme" : "Stimmen"})`;
+    if (mine >= 0) msg += ` · Streamer: ${state.tiers[mine].label}${mine === r.index ? " – Einig! ✅" : ""}`;
+    announce(msg);
+    if (prefs.autoAdvance && mine >= 0) scheduleAdvance(4000);
   }
 
-  function applyVote() {
-    if (!vote || !vote.result) return;
-    const { clipId, result } = vote;
-    cancelVote(true);
-    assign(clipId, result.index);
+  function saveChatResult(id, v) {
+    const counts = {};
+    v.votes.forEach((i) => { const tid = state.tiers[i] && state.tiers[i].id; if (tid) counts[tid] = (counts[tid] || 0) + 1; });
+    state.chat[id] = {
+      tierId: state.tiers[v.result.index].id, n: v.result.n, avg: v.result.avg, med: v.result.med,
+      mode: prefs.voteMode, counts, at: new Date().toISOString(),
+    };
+  }
+
+  function scheduleAdvance(ms) {
+    if (!vote) return;
+    clearTimeout(vote.advanceTimer);
+    const v = vote;
+    v.advanceTimer = setTimeout(() => { if (vote === v && currentId === v.clipId) advanceFrom(v.clipId); }, ms);
+    renderVote();
   }
 
   function cancelVote(silent) {
     if (!vote) return;
     clearInterval(vote.timer);
-    clearTimeout(vote.applyTimer);
+    clearTimeout(vote.advanceTimer);
+    const v = vote;
     vote = null;
+    // Eine verdeckte Streamer-Wahl geht beim Abbrechen nicht verloren
+    if (!v.done && v.streamerPick != null) placeStreamer(v.clipId, v.streamerPick);
     renderVote();
+    if (currentId) renderViewerTiers();
     if (!silent) toast("Voting abgebrochen.");
   }
 
@@ -623,7 +824,7 @@
     if (!active) return;
 
     renderVoteTimer();
-    $("#voteHint").replaceChildren(
+    fill($("#voteHint"), 
       vote.done ? "Abstimmung beendet." : "Chat, stimmt ab! Schreibt ",
       ...(vote.done ? [] : voteTokens().flatMap((t, i, a) => [el("b", {}, t), i < a.length - 1 ? " " : ""])),
     );
@@ -633,7 +834,7 @@
     const max = Math.max(1, ...counts);
     const live = computeResult(vote.votes);
     const winner = vote.done && vote.result ? vote.result.index : -1;
-    $("#voteBars").replaceChildren(...state.tiers.map((t, i) =>
+    fill($("#voteBars"), ...state.tiers.map((t, i) =>
       el("div", { class: `vote-col${i === winner ? " winner" : ""}` },
         el("div", { class: "count" }, String(counts[i])),
         el("div", { class: "bar-area" }, el("div", { class: "bar", style: `height:${(counts[i] / max) * 100}%;background:${t.color}` })),
@@ -643,13 +844,28 @@
     const fmt = (v) => v.toLocaleString("de-DE", { maximumFractionDigits: 2 });
     const tierAt = (v) => state.tiers[Math.max(0, Math.min(state.tiers.length - 1, Math.ceil(v - 0.5)))].label;
     const stats = $("#voteStats");
-    if (!live) stats.replaceChildren(el("b", {}, "0"), " Stimmen bisher");
+    if (!live) fill(stats, el("b", {}, "0"), " Stimmen bisher");
     else {
       const modeName = prefs.voteMode === "avg" ? "Durchschnitt" : "Median";
-      stats.replaceChildren(
+      fill(stats, 
         el("b", {}, String(live.n)), live.n === 1 ? " Stimme · " : " Stimmen · ",
         `Median: ${tierAt(live.med)} (${fmt(live.med + 1)}) · Ø ${tierAt(live.avg)} (${fmt(live.avg + 1)})`,
-        vote.done ? el("div", { class: "result" }, `Ergebnis (${modeName}): `, el("b", {}, state.tiers[live.index].label)) : "",
+      );
+    }
+
+    // Aufdecken: Streamer vs. Chat
+    const reveal = $("#voteReveal") || (() => { const n = el("div", { id: "voteReveal", class: "vote-reveal" }); $("#voteBars").after(n); return n; })();
+    reveal.hidden = !vote.done;
+    if (vote.done) {
+      const mine = tierOf(vote.clipId);
+      const res = vote.result;
+      const big = (idx, who) => idx >= 0 && state.tiers[idx]
+        ? el("div", { class: "rv-side" }, el("span", { class: "rv-who" }, who), el("span", { class: "rv-tier", style: `background:${state.tiers[idx].color}` }, state.tiers[idx].label))
+        : el("div", { class: "rv-side" }, el("span", { class: "rv-who" }, who), el("span", { class: "rv-tier empty" }, "?"));
+      fill(reveal, 
+        big(mine, "👑 Du"),
+        el("div", { class: "rv-mid" }, res && mine >= 0 ? verdictText(mine, res.index) : res ? "Drück 1–9 für deine Wertung" : "Keine Stimmen"),
+        big(res ? res.index : -1, `💬 Chat (${prefs.voteMode === "avg" ? "Ø" : "Median"})`),
       );
     }
 
@@ -658,11 +874,15 @@
       acts.push(el("button", { class: "btn", onclick: finishVote }, "⏹ Jetzt beenden"));
       acts.push(el("button", { class: "btn ghost", onclick: () => cancelVote(false) }, "Abbrechen"));
     } else {
-      if (vote.result) acts.push(el("button", { class: "btn primary", onclick: applyVote }, vote.applyTimer ? `Übernehme ${state.tiers[vote.result.index].label} …` : `In ${state.tiers[vote.result.index].label} einordnen`));
-      if (vote.applyTimer) acts.push(el("button", { class: "btn ghost", onclick: () => { clearTimeout(vote.applyTimer); vote.applyTimer = null; renderVote(); } }, "Nicht übernehmen"));
-      acts.push(el("button", { class: "btn ghost", onclick: () => cancelVote(true) }, "Schließen"));
+      if (vote.advanceTimer) {
+        acts.push(el("button", { class: "btn primary", onclick: () => advanceFrom(vote.clipId) }, "Gleich geht's weiter … ›"));
+        acts.push(el("button", { class: "btn ghost", onclick: () => { clearTimeout(vote.advanceTimer); vote.advanceTimer = null; renderVote(); } }, "Hierbleiben"));
+      } else {
+        acts.push(el("button", { class: "btn primary", onclick: () => advanceFrom(vote.clipId) }, "Nächster Clip ›"));
+        acts.push(el("button", { class: "btn ghost", onclick: () => cancelVote(true) }, "Schließen"));
+      }
     }
-    $("#voteActions").replaceChildren(...acts);
+    fill($("#voteActions"), ...acts);
   }
 
   // Ankündigung im Chat (optional, braucht Scope user:write:chat)
@@ -691,17 +911,20 @@
   // Voting-Einstellungen
   $("#voteSeconds").value = prefs.voteSeconds;
   $("#voteMode").value = prefs.voteMode;
-  $("#voteAutoApply").checked = prefs.voteAutoApply;
+  $("#voteBlind").checked = prefs.voteBlind;
   $("#voteAutoStart").checked = prefs.voteAutoStart;
   $("#voteNumbers").checked = prefs.voteNumbers;
   $("#voteAnnounce").checked = prefs.voteAnnounce;
   $("#voteSeconds").addEventListener("change", (e) => { prefs.voteSeconds = Math.max(5, Math.min(600, Math.round(+e.target.value) || 30)); e.target.value = prefs.voteSeconds; savePrefs(); });
   $("#voteMode").addEventListener("change", (e) => {
     prefs.voteMode = e.target.value; savePrefs();
-    if (vote && vote.done) { vote.result = computeResult(vote.votes); }
+    if (vote && vote.done) {
+      vote.result = computeResult(vote.votes);
+      if (vote.result) { saveChatResult(vote.clipId, vote); render(); }
+    }
     renderVote();
   });
-  for (const [id, key] of [["voteAutoApply", "voteAutoApply"], ["voteAutoStart", "voteAutoStart"], ["voteNumbers", "voteNumbers"]]) {
+  for (const [id, key] of [["voteBlind", "voteBlind"], ["voteAutoStart", "voteAutoStart"], ["voteNumbers", "voteNumbers"]]) {
     $(`#${id}`).addEventListener("change", (e) => { prefs[key] = e.target.checked; savePrefs(); renderVote(); });
   }
   $("#voteAnnounce").addEventListener("change", (e) => {
@@ -729,7 +952,7 @@
   function renderSwatches(active) {
     const custom = el("input", { type: "color", value: active, title: "Eigene Farbe" });
     custom.oninput = () => setTierColor(custom.value);
-    $("#swatches").replaceChildren(
+    fill($("#swatches"), 
       ...COLORS.map((c) => el("button", { type: "button", class: `swatch${c === active ? " active" : ""}`, style: `background:${c}`, "aria-label": c, onclick: () => setTierColor(c) })),
       custom,
     );
@@ -757,6 +980,7 @@
     } else if (act === "delete") {
       if (T.length <= 1) { toast("Mindestens eine Zeile muss bleiben."); return; }
       T[i].items.forEach(insertIntoPoolByRank);
+      Object.keys(state.chat).forEach((id) => { if (state.chat[id].tierId === T[i].id) delete state.chat[id]; });
       T.splice(i, 1);
       render(); tierDialog.close(); return;
     }
@@ -817,9 +1041,10 @@
 
   // ---------- Toolbar ----------
   $("#watchBtn").onclick = () => {
-    const first = [...state.pool].sort((a, b) => state.clips[a].rank - state.clips[b].rank)[0];
+    const first = nextTodo(null);
     if (first) openViewer(first);
   };
+  $$("#viewTabs button").forEach((b) => (b.onclick = () => { prefs.view = b.dataset.view; savePrefs(); render(); }));
   function applySize() {
     document.documentElement.style.setProperty("--card-w", `${prefs.cardSize}px`);
     document.body.classList.toggle("compact", prefs.cardSize < 120);
@@ -827,14 +1052,20 @@
   }
   $("#sizeRange").addEventListener("input", (e) => { prefs.cardSize = +e.target.value; applySize(); savePrefs(); });
 
-  const closeMenu = () => $(".menu").removeAttribute("open");
+  const closeMenu = () => $$(".menu").forEach((m) => m.removeAttribute("open"));
   document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenu(); });
 
   $("#resetBtn").onclick = () => {
     closeMenu();
-    if (!confirm("Alle Clips zurück in den Pool legen?")) return;
+    if (!confirm("Deine Wertung zurücksetzen und alle Clips zurück in den Pool legen? (Die Chat-Wertung bleibt.)")) return;
     state.tiers.forEach((t) => (t.items = []));
     state.pool = allIdsByRank();
+    render();
+  };
+  $("#resetChatBtn").onclick = () => {
+    closeMenu();
+    if (!confirm("Alle Chat-Wertungen löschen? (Deine Wertung bleibt.)")) return;
+    state.chat = {};
     render();
   };
   $("#sortPoolBtn").onclick = () => {
@@ -852,11 +1083,24 @@
     closeMenu();
     const m = state.meta;
     const lines = [m ? `Clip Tier List – ${m.channel} (Top ${m.found})` : "Clip Tier List", ""];
+    lines.push("👑 MEINE WERTUNG", "");
     state.tiers.forEach((t) => {
       lines.push(`${t.label}:`);
-      t.items.forEach((id) => { const c = state.clips[id]; lines.push(`  • ${c.title} (#${c.rank}, ${fmtNum(c.views)} Aufrufe) – ${c.url}`); });
+      t.items.forEach((id) => {
+        const c = state.clips[id], ci = chatTierOf(id);
+        lines.push(`  • ${c.title} (#${c.rank}, ${fmtNum(c.views)} Aufrufe${ci >= 0 ? `, Chat: ${state.tiers[ci].label}` : ""}) – ${c.url}`);
+      });
       if (!t.items.length) lines.push("  –");
     });
+    if (Object.keys(state.chat).length) {
+      lines.push("", "💬 CHAT-WERTUNG", "");
+      state.tiers.forEach((t) => {
+        const ids = chatItems(t);
+        lines.push(`${t.label}:`);
+        ids.forEach((id) => { const c = state.clips[id]; lines.push(`  • ${c.title} (#${c.rank}, ${state.chat[id].n} Stimmen) – ${c.url}`); });
+        if (!ids.length) lines.push("  –");
+      });
+    }
     navigator.clipboard.writeText(lines.join("\n")).then(() => toast("Tier List als Text kopiert."), () => toast("Kopieren nicht möglich.", "error"));
   };
   $("#exportBtn").onclick = () => {
@@ -874,7 +1118,7 @@
     try {
       const d = JSON.parse(await f.text());
       if (!d.clips || !Array.isArray(d.tiers) || !Array.isArray(d.pool)) throw new Error();
-      state = { meta: d.meta || null, clips: d.clips, tiers: d.tiers, pool: d.pool };
+      state = { meta: d.meta || null, clips: d.clips, tiers: d.tiers, pool: d.pool, chat: d.chat || {} };
       render();
       toast("Tier List importiert.");
     } catch { toast("Die Datei ist keine gültige Tier-List-Datei.", "error"); }
