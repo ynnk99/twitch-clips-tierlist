@@ -53,12 +53,25 @@
     cardSize: 144, autoAdvance: true,
     chatEnabled: true, chatChannel: "",
     voteSeconds: 30, voteMode: "median", voteBlind: true, voteAutoStart: false, voteNumbers: true, voteAnnounce: false,
-    view: "mine",
+    view: "mine", poolSort: "views",
   }, readJSON(PREFS_KEY, {}));
   const save = () => writeJSON(STORE_KEY, state);
   const savePrefs = () => writeJSON(PREFS_KEY, prefs);
 
   const allIdsByRank = () => Object.values(state.clips).sort((a, b) => a.rank - b.rank).map((c) => c.id);
+
+  // Sortierung der Clip-Ansicht: "views" (Rang), "new" (neueste zuerst), "old" (älteste zuerst)
+  function sortIds(ids) {
+    const C = state.clips;
+    const mode = prefs.poolSort;
+    const byDate = (a, b) => new Date(C[a].created) - new Date(C[b].created) || C[a].rank - C[b].rank;
+    if (mode === "new") return [...ids].sort((a, b) => byDate(b, a));
+    if (mode === "old") return [...ids].sort(byDate);
+    return [...ids].sort((a, b) => C[a].rank - C[b].rank);
+  }
+  const sortedIds = () => sortIds(Object.keys(state.clips));
+  const monthKey = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+  const monthLabel = (iso) => new Date(iso).toLocaleDateString("de-DE", { month: "long", year: "numeric" });
   function tierOf(id) { return state.tiers.findIndex((t) => t.items.includes(id)); }
   function chatTierOf(id) { const r = state.chat[id]; return r ? state.tiers.findIndex((t) => t.id === r.tierId) : -1; }
   function detach(id) {
@@ -258,10 +271,10 @@
     const c = state.clips[id];
     const chip = opts.chip || null;
     const r = state.chat[id];
-    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe${r ? `\n💬 ${r.n} Stimmen` : ""}` },
+    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe · ${fmtDate(c.created)}${r ? `\n💬 ${r.n} Stimmen` : ""}` },
       el("img", { src: c.thumb, alt: "", loading: "lazy", draggable: "false" }),
       el("span", { class: "badge" }, `#${c.rank}`),
-      el("span", { class: "views" }, opts.votes ? `🗳 ${fmtNum(r.n)}` : `👁 ${fmtNum(c.views)}`),
+      el("span", { class: "views" }, opts.votes ? `🗳 ${fmtNum(r.n)}` : opts.date ? `📅 ${new Date(c.created).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}` : `👁 ${fmtNum(c.views)}`),
       el("span", { class: "title" }, c.title),
       chip,
     );
@@ -329,19 +342,34 @@
     const has = total > 0;
     const view = prefs.view;
     const pool = $("#pool");
-    let ids;
-    if (view === "chat") {
-      ids = allIdsByRank().filter((id) => !state.chat[id]);
-      pool.className = "zone pool";
-      $("#poolTitle").textContent = "Noch ohne Chat-Voting";
-      $("#poolHint").textContent = "Klicken zum Anschauen & Abstimmen lassen";
-      fill(pool, ...ids.map((id) => cardEl(id, { chip: mineChip(id) })));
+    const isChat = view === "chat";
+    const ids = sortIds(isChat ? Object.keys(state.clips).filter((id) => !state.chat[id]) : state.pool.filter((id) => state.clips[id]));
+    const zoneCls = isChat ? "zone" : "dropzone";
+    const byDate = prefs.poolSort !== "views";
+    const mk = (id) => cardEl(id, { chip: isChat ? mineChip(id) : chatChip(id), date: byDate });
+    $("#poolTitle").textContent = isChat ? "Noch ohne Chat-Voting" : "Nicht eingeordnet";
+    $("#poolHint").textContent = isChat ? "Klicken zum Anschauen & Abstimmen lassen" : "Klicken zum Anschauen · Ziehen zum Einordnen";
+    $$("#sortSeg button").forEach((b) => b.classList.toggle("active", b.dataset.sort === prefs.poolSort));
+    if (!byDate) {
+      pool.className = `${zoneCls} pool`;
+      fill(pool, ids.map(mk));
     } else {
-      ids = state.pool.filter((id) => state.clips[id]);
-      pool.className = "dropzone pool";
-      $("#poolTitle").textContent = "Nicht eingeordnet";
-      $("#poolHint").textContent = "Klicken zum Anschauen · Ziehen zum Einordnen";
-      fill(pool, ...ids.map((id) => cardEl(id, { chip: chatChip(id) })));
+      // Nach Monat gruppiert
+      pool.className = `${zoneCls} pool grouped`;
+      const groups = [];
+      for (const id of ids) {
+        const key = monthKey(state.clips[id].created);
+        if (!groups.length || groups[groups.length - 1].key !== key) groups.push({ key, label: monthLabel(state.clips[id].created), ids: [] });
+        groups[groups.length - 1].ids.push(id);
+      }
+      fill(pool, groups.map((g) => {
+        const views = g.ids.reduce((n, id) => n + state.clips[id].views, 0);
+        return el("div", { class: "month" },
+          el("div", { class: "month-head" },
+            el("span", { class: "month-name" }, g.label),
+            el("span", { class: "muted small" }, `${g.ids.length} ${g.ids.length === 1 ? "Clip" : "Clips"} · ${fmtNum(views)} Aufrufe`)),
+          el("div", { class: `${zoneCls} month-zone` }, g.ids.map(mk)));
+      }));
     }
     $("#poolCount").textContent = has ? ids.length : "";
     $("#poolPanel").hidden = has && view === "compare";
@@ -457,7 +485,7 @@
     $$(".dropzone.over").forEach((z) => z !== zone && z.classList.remove("over"));
     if (!zone) return;
     zone.classList.add("over");
-    const before = $$(".card:not(.dragging)", zone).find((c) => {
+    const before = $$(":scope > .card:not(.dragging)", zone).find((c) => {
       const r = c.getBoundingClientRect();
       return e.clientY < r.top || (e.clientY <= r.bottom && e.clientX < r.left + r.width / 2);
     });
@@ -601,10 +629,11 @@
   // Ein Clip ist "offen", wenn du ihn noch nicht eingeordnet hast – oder (bei Auto-Voting) der Chat noch nicht abgestimmt hat
   const isTodo = (id) => tierOf(id) === -1 || (prefs.voteAutoStart && !state.chat[id]);
   function nextTodo(afterId) {
-    const ids = allIdsByRank().filter((x) => x !== afterId && isTodo(x));
-    if (!ids.length) return null;
-    const r = (state.clips[afterId] && state.clips[afterId].rank) || 0;
-    return ids.find((x) => state.clips[x].rank > r) || ids[0];
+    // Reihenfolge folgt der gewählten Sortierung (Aufrufe oder Datum)
+    const order = sortedIds();
+    const pos = afterId ? order.indexOf(afterId) : -1;
+    const rotated = [...order.slice(pos + 1), ...order.slice(0, pos + 1)];
+    return rotated.find((x) => x !== afterId && isTodo(x)) || null;
   }
   function advanceFrom(id) {
     const next = nextTodo(id);
@@ -613,7 +642,7 @@
   }
 
   function step(dir) {
-    const ids = allIdsByRank();
+    const ids = sortedIds();
     const i = ids.indexOf(currentId);
     openViewer(ids[(i + dir + ids.length) % ids.length]);
   }
@@ -1068,11 +1097,7 @@
     state.chat = {};
     render();
   };
-  $("#sortPoolBtn").onclick = () => {
-    closeMenu();
-    state.pool.sort((a, b) => state.clips[a].rank - state.clips[b].rank);
-    render();
-  };
+  $$("#sortSeg button").forEach((b) => (b.onclick = () => { prefs.poolSort = b.dataset.sort; savePrefs(); render(); }));
   $("#addTierBtn").onclick = () => {
     closeMenu();
     state.tiers.push({ id: uid(), label: "Neu", color: COLORS[state.tiers.length % COLORS.length], items: [] });

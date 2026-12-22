@@ -412,3 +412,22 @@ dialog::backdrop { background: rgba(0,0,0,.75); }
   .clash-row img { width: 60px; }
   .rating-label { width: auto; }
 }
+
+/* ---------- Sortierung & Monatsgruppen ---------- */
+.pool-tools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.sort-seg { display: inline-flex; align-items: center; gap: 4px; }
+.sort-seg button {
+  font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 99px; padding: 4px 10px; cursor: pointer;
+}
+.sort-seg button:hover { color: var(--text); }
+.sort-seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pool.grouped { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 14px; }
+.pool.grouped > .month { width: 100%; }
+.month { display: flex; flex-direction: column; gap: 6px; }
+.month-head {
+  display: flex; align-items: baseline; gap: 10px; position: sticky; top: 64px; z-index: 2;
+  background: var(--bg2); padding: 4px 0; border-bottom: 1px solid var(--line);
+}
+.month-name { font-weight: 800; font-size: 14px; text-transform: capitalize; }
+.month-zone { display: flex; flex-wrap: wrap; gap: 4px; min-height: 20px; border-radius: 6px; }

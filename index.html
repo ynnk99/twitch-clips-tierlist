@@ -93,7 +93,6 @@
             <button id="textBtn">📋 Als Text kopieren</button>
             <button id="exportBtn">⬇ Export (JSON)</button>
             <button id="importBtn">⬆ Import (JSON)</button>
-            <button id="sortPoolBtn">↕ Pool nach Rang sortieren</button>
             <button id="addTierBtn">＋ Tier hinzufügen</button>
             <button id="resetBtn" class="danger">↺ Meine Wertung zurücksetzen</button>
             <button id="resetChatBtn" class="danger">🗑 Chat-Wertungen löschen</button>
@@ -111,7 +110,15 @@
     <section class="panel pool-panel" id="poolPanel">
       <div class="pool-head">
         <h2><span id="poolTitle">Nicht eingeordnet</span> <span id="poolCount" class="pill"></span></h2>
-        <span class="muted small" id="poolHint">Klicken zum Anschauen · Ziehen zum Einordnen</span>
+        <div class="pool-tools">
+          <span class="muted small" id="poolHint">Klicken zum Anschauen · Ziehen zum Einordnen</span>
+          <div class="sort-seg" id="sortSeg" role="radiogroup" aria-label="Sortierung">
+            <span class="muted small">Sortieren:</span>
+            <button data-sort="views" title="Meiste Aufrufe zuerst">👁 Aufrufe</button>
+            <button data-sort="new" title="Neueste zuerst, nach Monat gruppiert">📅 Neueste</button>
+            <button data-sort="old" title="Älteste zuerst, nach Monat gruppiert">📅 Älteste</button>
+          </div>
+        </div>
       </div>
       <div id="pool" class="dropzone pool" data-zone="pool"></div>
       <div id="emptyState" class="empty">
