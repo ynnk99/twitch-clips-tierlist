@@ -10,9 +10,11 @@
   const CLIENT_ID_KEY = "ctl.clientId";
   const PREFS_KEY = "ctl.prefs";
   const PENDING_KEY = "ctl.pendingLoad";
-  const COLORS = ["#ff7f7f", "#ffbf7f", "#ffdf7f", "#ffff7f", "#bfff7f", "#7fff7f", "#7fffff", "#7fbfff", "#7f7fff", "#ff7fff", "#bf7fbf", "#cfcfcf"];
-  const DEFAULT_TIERS = [["S", COLORS[0]], ["A", COLORS[1]], ["B", COLORS[2]], ["C", COLORS[3]], ["D", COLORS[4]], ["F", COLORS[7]]];
-  const RANGE_LABELS = { "24h": "letzte 24 Stunden", "7d": "letzte 7 Tage", "30d": "letzte 30 Tage", "90d": "letzte 90 Tage", "365d": "letzte 12 Monate", all: "gesamte Zeit" };
+  const COLORS = ["#FF4D00", "#FF9F1C", "#FFD23F", "#3DDC97", "#5B9BFF", "#BDBDB6", "#FF6FB5", "#9B7BFF", "#2EC4D6", "#A3E635", "#F2EFE4", "#B08968"];
+  const DEFAULT_TIERS = [["S", COLORS[0]], ["A", COLORS[1]], ["B", COLORS[2]], ["C", COLORS[3]], ["D", COLORS[4]], ["F", COLORS[5]]];
+  // Alte Standardfarben (Pastell) automatisch auf die neue Palette umstellen
+  const OLD_DEFAULT_COLORS = { S: "#ff7f7f", A: "#ffbf7f", B: "#ffdf7f", C: "#ffff7f", D: "#bfff7f", F: "#7fbfff" };
+  const RANGE_LABELS = { "24h": "letzte 24 Stunden", "7d": "letzte 7 Tage", "30d": "letzte 30 Tage", "90d": "letzte 90 Tage", "365d": "letzte 12 Monate", all: "gesamte Zeit", y2026: "das Jahr 2026" };
 
   // ---------- Helfer ----------
   const $ = (sel, el = document) => el.querySelector(sel);
@@ -48,6 +50,9 @@
   // ---------- State ----------
   const freshTiers = () => DEFAULT_TIERS.map(([label, color]) => ({ id: uid(), label, color, items: [] }));
   let state = readJSON(STORE_KEY) || { meta: null, clips: {}, tiers: freshTiers(), pool: [], chat: {} };
+  state.tiers.forEach((t) => {
+    if (OLD_DEFAULT_COLORS[t.label] && t.color.toLowerCase() === OLD_DEFAULT_COLORS[t.label]) t.color = DEFAULT_TIERS.find(([l]) => l === t.label)[1];
+  });
   state.chat = state.chat || {}; // Chat-Wertungen: clipId → { tierId, n, avg, med, mode, counts, at }
   const prefs = Object.assign({
     cardSize: 144, autoAdvance: true,
@@ -132,7 +137,7 @@
     const t = readJSON(TOKEN_KEY);
     $("#loginBtn").hidden = !!t;
     $("#logoutBtn").hidden = !t;
-    $("#authStatus").textContent = t ? (t.login ? `Verbunden als ${t.login}` : "Mit Twitch verbunden") : "";
+    fill($("#authStatus"), t ? (t.login ? ["Verbunden als ", el("b", {}, t.login)] : "Mit Twitch verbunden") : null);
   }
 
   // ---------- Twitch-API ----------
@@ -154,6 +159,14 @@
     const now = new Date();
     const back = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365 }[range];
     if (back) return { start: new Date(now - back * 864e5), end: now };
+    const year = /^y(\d{4})$/.exec(range);
+    if (year) {
+      const y = +year[1];
+      const start = new Date(y, 0, 1);
+      if (start > now) throw new Error(`Das Jahr ${y} hat noch nicht begonnen.`);
+      const end = new Date(y + 1, 0, 1);
+      return { start, end: end > now ? now : end };
+    }
     if (range === "custom") {
       if (!from || !to) throw new Error("Bitte Start- und Enddatum wählen.");
       const start = new Date(`${from}T00:00:00`);
@@ -248,7 +261,7 @@
       toast(e.message || String(e), "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Clips laden";
+      btn.textContent = "Laden →";
       renderAuth();
     }
   }
@@ -256,25 +269,25 @@
   // ---------- Rendering ----------
   const VIEW_TEXT = {
     mine: null,
-    chat: "💬 Die Chat-Tier-List wird nach jedem Voting automatisch befüllt. Sie lässt sich nicht von Hand verschieben – öffne einen Clip, um neu abstimmen zu lassen.",
-    compare: "⚖ Links deine Wertung, rechts die des Chats. Die kleinen Marker zeigen, wo die jeweils andere Seite den Clip einsortiert hat.",
+    chat: "Die Chat-Tier-List wird nach jedem Voting automatisch befüllt. Sie lässt sich nicht von Hand verschieben – öffne einen Clip, um neu abstimmen zu lassen.",
+    compare: "Links deine Wertung, rechts die des Chats. Die kleinen Marker zeigen, wo die jeweils andere Seite den Clip einsortiert hat.",
   };
 
   function tierChip(idx, who, extra = "") {
     const t = state.tiers[idx];
     if (!t) return null;
     return el("span", { class: "chip", style: `background:${t.color}`, title: `${who === "chat" ? "Chat" : "Streamer"}: ${t.label}${extra}` },
-      who === "chat" ? "💬" : "👑", t.label);
+      who === "chat" ? "Chat " : "Du ", t.label);
   }
 
   function cardEl(id, opts = {}) {
     const c = state.clips[id];
     const chip = opts.chip || null;
     const r = state.chat[id];
-    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe · ${fmtDate(c.created)}${r ? `\n💬 ${r.n} Stimmen` : ""}` },
+    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe · ${fmtDate(c.created)}${r ? `\nChat: ${r.n} Stimmen` : ""}` },
       el("img", { src: c.thumb, alt: "", loading: "lazy", draggable: "false" }),
       el("span", { class: "badge" }, `#${c.rank}`),
-      el("span", { class: "views" }, opts.votes ? `🗳 ${fmtNum(r.n)}` : opts.date ? `📅 ${new Date(c.created).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}` : `👁 ${fmtNum(c.views)}`),
+      el("span", { class: "views" }, opts.votes ? `${fmtNum(r.n)} Stimmen` : opts.date ? new Date(c.created).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : fmtNum(c.views)),
       el("span", { class: "title" }, c.title),
       chip,
     );
@@ -310,7 +323,7 @@
         return el("div", { class: "tier", "data-tier": t.id },
           tierLabel(t, i, true),
           el("div", { class: "zone" }, chatItems(t).map((id) => cardEl(id, { chip: mineChip(id), votes: true, match: matchClass(id) }))),
-          el("button", { class: "tier-gear", title: "Tier bearbeiten", onclick: () => openTierDialog(i) }, "⚙"));
+          el("button", { class: "tier-gear", title: "Tier bearbeiten", onclick: () => openTierDialog(i) }, "⋮"));
       }
       if (view === "compare") {
         return el("div", { class: "tier compare", "data-tier": t.id },
@@ -321,14 +334,14 @@
       return el("div", { class: "tier", "data-tier": t.id },
         tierLabel(t, i, true),
         el("div", { class: "dropzone", "data-zone": t.id }, t.items.filter((id) => state.clips[id]).map((id) => cardEl(id, { chip: chatChip(id) }))),
-        el("button", { class: "tier-gear", title: "Tier bearbeiten", "aria-label": `Tier ${t.label} bearbeiten`, onclick: () => openTierDialog(i) }, "⚙"));
+        el("button", { class: "tier-gear", title: "Tier bearbeiten", "aria-label": `Tier ${t.label} bearbeiten`, onclick: () => openTierDialog(i) }, "⋮"));
     });
     if (view === "compare") {
       const who = (readJSON(TOKEN_KEY) || {}).login;
       rows.unshift(el("div", { class: "tier compare compare-head" },
         el("div", {}),
-        el("div", {}, `👑 ${who ? who : "Streamer"}`),
-        el("div", {}, "💬 Chat")));
+        el("div", {}, who ? who : "Streamer"),
+        el("div", {}, "Chat")));
     }
     fill(root, ...rows);
     const banner = $("#viewBanner");
@@ -416,13 +429,13 @@
         el("div", { class: "stat" }, el("b", {}, fmtNum(totalVotes)), el("span", {}, "Chat-Stimmen insgesamt")),
         el("div", { class: "stat wide" }, el("span", {}, tone)),
       ),
-      worst.length ? el("h3", { class: "sub-h" }, "🔥 Größte Meinungsverschiedenheiten") : el("p", { class: "muted" }, "✅ Bei allen gemeinsam bewerteten Clips seid ihr euch einig!"),
+      worst.length ? el("h3", { class: "sub-h" }, "Größte Meinungsverschiedenheiten") : el("p", { class: "muted" }, "Bei allen gemeinsam bewerteten Clips seid ihr euch einig!"),
       worst.length ? el("div", { class: "clash-list" }, worst.map((x) => {
         const c = state.clips[x.id];
         return el("button", { class: "clash-row", onclick: () => openViewer(x.id) },
           el("img", { src: c.thumb, alt: "" }),
           el("span", { class: "clash-title" }, el("span", { class: "muted" }, `#${c.rank} `), c.title),
-          el("span", { class: "clash-tiers" }, "👑 ", pill(x.mine), " vs 💬 ", pill(x.chat)),
+          el("span", { class: "clash-tiers" }, "Du ", pill(x.mine), " vs. Chat ", pill(x.chat)),
           el("span", { class: `clash-d ${x.d > 0 ? "worse" : "better"}` }, `Chat ${Math.abs(x.d)} ${Math.abs(x.d) === 1 ? "Tier" : "Tiers"} ${x.d > 0 ? "schlechter" : "besser"}`));
       })) : null,
     );
@@ -430,10 +443,17 @@
 
   function renderMeta() {
     const m = state.meta, line = $("#metaLine");
-    if (!m) { line.textContent = ""; return; }
+    if (!m) {
+      line.textContent = "";
+      $("#heroKicker").textContent = "Twitch-Clips ranken";
+      fill($("#heroTitle"), "Clip Tier List");
+      return;
+    }
     const period = m.range === "custom" || !RANGE_LABELS[m.range]
       ? `${fmtDate(m.start)} – ${fmtDate(new Date(new Date(m.end) - 1))}`
       : RANGE_LABELS[m.range];
+    $("#heroKicker").textContent = m.range === "custom" ? period : `Zeitraum: ${period}`;
+    fill($("#heroTitle"), `Top ${m.found} `, el("span", { class: "outline" }, m.channel));
     fill(line, "Top ", el("b", {}, String(m.found)), " Clips von ",
       el("a", { href: `https://www.twitch.tv/${m.login}/clips`, target: "_blank", rel: "noopener" }, m.channel),
       ` · Zeitraum: ${period} · geladen am ${fmtDate(m.fetchedAt)}`);
@@ -539,11 +559,11 @@
     $("#vTitle").title = c.title;
     $("#vFrame").src = embedSrc(id);
     fill($("#vInfo"), 
-      el("span", {}, `👁 ${fmtNum(c.views)} Aufrufe`),
+      el("span", {}, el("b", {}, fmtNum(c.views)), " Aufrufe"),
       el("span", {}, `⏱ ${fmtDur(c.duration)}`),
-      c.game ? el("span", {}, `🎮 ${c.game}`) : null,
-      el("span", {}, `✂ geclippt von ${c.creator}`),
-      el("span", {}, `📅 ${fmtDate(c.created)}`),
+      c.game ? el("span", {}, c.game) : null,
+      el("span", {}, `geclippt von ${c.creator}`),
+      el("span", {}, fmtDate(c.created)),
       el("a", { href: c.url, target: "_blank", rel: "noopener" }, "Auf Twitch öffnen ↗"),
     );
     renderViewerTiers();
@@ -574,7 +594,7 @@
         onclick: () => assign(currentId, i),
       }, t.label, i < 9 ? el("small", {}, String(i + 1)) : null)),
       el("button", { class: `tier-btn pool-btn${cur === -1 ? " current" : ""}`, title: "Zurück in den Pool (Taste 0)", onclick: () => assign(currentId, -1) }, "Pool", el("small", {}, "0")),
-      blind ? el("span", { class: "blind-note" }, vote.streamerPick != null ? "🔒 Deine Wahl ist gespeichert – wird nach dem Voting aufgedeckt" : "🙈 Blind-Wertung: deine Wahl bleibt bis zum Ende verdeckt") : null,
+      blind ? el("span", { class: "blind-note" }, vote.streamerPick != null ? "Deine Wahl ist gespeichert – wird nach dem Voting aufgedeckt" : "Blind-Wertung: deine Wahl bleibt bis zum Ende verdeckt") : null,
     );
 
     const r = state.chat[currentId];
@@ -597,9 +617,9 @@
 
   function verdictText(mine, chatIdx) {
     const d = chatIdx - mine;
-    if (d === 0) return "✅ Einig!";
+    if (d === 0) return "Einig!";
     const n = Math.abs(d);
-    return `${d > 0 ? "😤 Chat sieht's" : "😇 Chat sieht's"} ${n} ${n === 1 ? "Tier" : "Tiers"} ${d > 0 ? "schlechter" : "besser"}`;
+    return `Chat sieht's ${n} ${n === 1 ? "Tier" : "Tiers"} ${d > 0 ? "schlechter" : "besser"}`;
   }
 
   // Nur die Streamer-Liste verändern (ohne Weiterblättern)
@@ -638,7 +658,7 @@
   function advanceFrom(id) {
     const next = nextTodo(id);
     if (next) openViewer(next);
-    else { closeViewer(); toast("🎉 Alle Clips sind bewertet!"); }
+    else { closeViewer(); toast("Alle Clips sind bewertet!"); }
   }
 
   function step(dir) {
@@ -692,7 +712,7 @@
 
   function applyChatVisibility() {
     $("#chatHome").hidden = !prefs.chatEnabled;
-    $("#chatToggle").classList.toggle("primary", prefs.chatEnabled);
+    $("#chatToggle").classList.toggle("active", prefs.chatEnabled);
     if (prefs.chatEnabled && prefs.chatChannel && !chat.channel) chat.connect(prefs.chatChannel);
     if (!prefs.chatEnabled) chat.disconnect();
   }
@@ -734,7 +754,7 @@
     if (idx == null) return null;
     vote.votes.set(m.userId || m.login, idx); // pro Person zählt die letzte Stimme
     scheduleVoteRender();
-    return `🗳 ${state.tiers[idx].label}`;
+    return state.tiers[idx].label;
   }
 
   let voteRenderQueued = false;
@@ -848,7 +868,7 @@
     panel.hidden = !active;
     viewer.classList.toggle("voting", !!active);
     startBtn.disabled = !!(vote && !vote.done);
-    startBtn.textContent = vote && vote.done ? "🗳 Nochmal abstimmen" : "🗳 Chat abstimmen lassen";
+    startBtn.textContent = vote && vote.done ? "Nochmal abstimmen" : "Chat abstimmen lassen";
     startBtn.title = chat.connected ? "Chat abstimmen lassen (Taste V)" : "Zuerst den Chat verbinden";
     if (!active) return;
 
@@ -892,9 +912,9 @@
         ? el("div", { class: "rv-side" }, el("span", { class: "rv-who" }, who), el("span", { class: "rv-tier", style: `background:${state.tiers[idx].color}` }, state.tiers[idx].label))
         : el("div", { class: "rv-side" }, el("span", { class: "rv-who" }, who), el("span", { class: "rv-tier empty" }, "?"));
       fill(reveal, 
-        big(mine, "👑 Du"),
+        big(mine, "Streamer"),
         el("div", { class: "rv-mid" }, res && mine >= 0 ? verdictText(mine, res.index) : res ? "Drück 1–9 für deine Wertung" : "Keine Stimmen"),
-        big(res ? res.index : -1, `💬 Chat (${prefs.voteMode === "avg" ? "Ø" : "Median"})`),
+        big(res ? res.index : -1, `Chat · ${prefs.voteMode === "avg" ? "Ø" : "Median"}`),
       );
     }
 
@@ -1108,7 +1128,7 @@
     closeMenu();
     const m = state.meta;
     const lines = [m ? `Clip Tier List – ${m.channel} (Top ${m.found})` : "Clip Tier List", ""];
-    lines.push("👑 MEINE WERTUNG", "");
+    lines.push("MEINE WERTUNG", "");
     state.tiers.forEach((t) => {
       lines.push(`${t.label}:`);
       t.items.forEach((id) => {
@@ -1118,7 +1138,7 @@
       if (!t.items.length) lines.push("  –");
     });
     if (Object.keys(state.chat).length) {
-      lines.push("", "💬 CHAT-WERTUNG", "");
+      lines.push("", "CHAT-WERTUNG", "");
       state.tiers.forEach((t) => {
         const ids = chatItems(t);
         lines.push(`${t.label}:`);
@@ -1154,12 +1174,27 @@
     const node = $("#tierlist");
     node.classList.add("exporting");
     try {
-      const canvas = await html2canvas(node, { useCORS: true, backgroundColor: "#1a1a17", scale: 2, ignoreElements: (x) => x.classList?.contains("tier-gear") });
+      const canvas = await html2canvas(node, { useCORS: true, backgroundColor: getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() || "#ffffff", scale: 2, ignoreElements: (x) => x.classList?.contains("tier-gear") });
       const a = el("a", { href: canvas.toDataURL("image/png"), download: `tierlist-${state.meta?.login || "clips"}.png` });
       a.click();
     } catch (err) {
       toast("Bild konnte nicht erstellt werden.", "error");
     } finally { node.classList.remove("exporting"); }
+  };
+
+  // ---------- Hell / Dunkel ----------
+  function applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    $("#themeBtn").title = t === "dark" ? "Zum hellen Modus wechseln" : "Zum dunklen Modus wechseln";
+    $("#themeBtn").setAttribute("aria-label", $("#themeBtn").title);
+  }
+  const systemDark = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
+  applyTheme(prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : systemDark && systemDark.matches ? "dark" : "light");
+  if (systemDark) systemDark.addEventListener("change", (e) => { if (!prefs.theme) applyTheme(e.matches ? "dark" : "light"); });
+  $("#themeBtn").onclick = () => {
+    prefs.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    savePrefs();
+    applyTheme(prefs.theme);
   };
 
   $("#loginBtn").onclick = login;
