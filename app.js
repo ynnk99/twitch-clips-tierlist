@@ -255,7 +255,7 @@
       if (res.clips.length < opts.count) toast(`Nur ${res.clips.length} Clips in diesem Zeitraum gefunden.`);
       else toast(`${res.clips.length} Clips geladen – viel Spaß beim Ranken!`);
       const url = new URL(location.href);
-      url.search = new URLSearchParams({ channel: res.broadcaster.login, range: opts.range, count: opts.count, ...(opts.range === "custom" ? { from: opts.from, to: opts.to } : {}) });
+      url.search = new URLSearchParams({ range: opts.range, count: opts.count, ...(opts.range === "custom" ? { from: opts.from, to: opts.to } : {}) });
       history.replaceState(null, "", url);
     } catch (e) {
       toast(e.message || String(e), "error");
@@ -1294,8 +1294,12 @@
   handleOAuthRedirect();
   renderAuth();
   applySize();
-  if (state.meta) fillForm({ channel: state.meta.login, range: state.meta.range, count: state.meta.count });
-  fillForm(Object.fromEntries(new URLSearchParams(location.search)));
+  // Das Kanal-Feld bleibt beim Öffnen leer – nur Zeitraum und Anzahl werden übernommen
+  if (state.meta) fillForm({ range: state.meta.range, count: state.meta.count });
+  const urlOpts = Object.fromEntries(new URLSearchParams(location.search));
+  delete urlOpts.channel;
+  fillForm(urlOpts);
+  $("#channelInput").value = "";
   render();
 
   $("#chatChannel").value = prefs.chatChannel;
