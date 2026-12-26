@@ -123,6 +123,27 @@
       </div>
     </section>
 
+    <section id="catPanel" class="cat-panel" hidden aria-label="Kategorien-Ranking">
+      <div class="cat-head">
+        <button type="button" id="catToggle" class="cat-toggle" aria-expanded="true">
+          <span class="cat-title">Kategorien</span> <span id="catCount" class="cat-count"></span>
+          <svg class="cat-chev" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div class="cat-tools">
+          <span id="catFilterNote" class="cat-filter-note" hidden></span>
+          <div class="sort-seg" role="group" aria-label="Kategorien sortieren">
+            <span class="muted small">Nach:</span>
+            <button type="button" data-catsort="clips">Clips</button>
+            <button type="button" data-catsort="views">Aufrufen</button>
+          </div>
+        </div>
+      </div>
+      <div id="catBody" class="cat-body">
+        <ol id="catList" class="cat-list"></ol>
+        <button type="button" id="catMore" class="btn small-btn cat-more" hidden></button>
+      </div>
+    </section>
+
     <div id="viewBanner" class="view-banner" hidden></div>
     <section id="tierlist" class="tierlist" aria-label="Tier List"></section>
 

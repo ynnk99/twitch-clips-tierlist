@@ -58,7 +58,7 @@
     cardSize: 144, autoAdvance: true,
     chatEnabled: true, chatChannel: "",
     voteSeconds: 30, voteMode: "median", voteBlind: true, voteAutoStart: false, voteNumbers: true, voteAnnounce: false,
-    view: "mine", poolSort: "views",
+    view: "mine", poolSort: "views", catSort: "clips", catOpen: true,
   }, readJSON(PREFS_KEY, {}));
   const save = () => writeJSON(STORE_KEY, state);
   const savePrefs = () => writeJSON(PREFS_KEY, prefs);
@@ -284,7 +284,8 @@
     const c = state.clips[id];
     const chip = opts.chip || null;
     const r = state.chat[id];
-    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe · ${fmtDate(c.created)}${r ? `\nChat: ${r.n} Stimmen` : ""}` },
+    const dim = catFilter !== null && (c.game || "") !== catFilter;
+    return el("div", { class: `card${chip ? " has-chip" : ""}${opts.match ? ` ${opts.match}` : ""}${dim ? " dim" : ""}`, "data-id": id, tabindex: 0, title: `#${c.rank} · ${c.title}\n${fmtNum(c.views)} Aufrufe · ${fmtDate(c.created)}${r ? `\nChat: ${r.n} Stimmen` : ""}` },
       el("img", { src: c.thumb, alt: "", loading: "lazy", draggable: "false" }),
       el("span", { class: "badge" }, `#${c.rank}`),
       el("span", { class: "views" }, opts.votes ? `${fmtNum(r.n)} Stimmen` : opts.date ? new Date(c.created).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : fmtNum(c.views)),
@@ -459,7 +460,92 @@
       ` · Zeitraum: ${period} · geladen am ${fmtDate(m.fetchedAt)}`);
   }
 
+  // ---------- Kategorien-Ranking ----------
+  let catFilter = null; // null = kein Filter, "" = ohne Kategorie, sonst Kategoriename
+  let catShowAll = false;
+  const CAT_TOP = 6;
+
+  function categoryStats() {
+    const map = new Map();
+    for (const c of Object.values(state.clips)) {
+      const key = c.game || "";
+      if (!map.has(key)) map.set(key, { name: key, clips: 0, views: 0, top: null, mine: [], chat: [] });
+      const g = map.get(key);
+      g.clips++;
+      g.views += c.views;
+      if (!g.top || c.rank < g.top.rank) g.top = c;
+      const mi = tierOf(c.id), ci = chatTierOf(c.id);
+      if (mi >= 0) g.mine.push(mi);
+      if (ci >= 0) g.chat.push(ci);
+    }
+    const list = [...map.values()];
+    const by = prefs.catSort === "views" ? (a, b) => b.views - a.views || b.clips - a.clips : (a, b) => b.clips - a.clips || b.views - a.views;
+    return list.sort(by);
+  }
+
+  function avgTierLabel(arr) {
+    if (!arr.length) return null;
+    const v = arr.reduce((s, x) => s + x, 0) / arr.length;
+    const t = state.tiers[Math.max(0, Math.min(state.tiers.length - 1, Math.ceil(v - 0.5)))];
+    return t ? { label: t.label, color: t.color, n: arr.length } : null;
+  }
+
+  function renderCategories() {
+    const panel = $("#catPanel");
+    const total = Object.keys(state.clips).length;
+    panel.hidden = !total;
+    if (!total) return;
+    const cats = categoryStats();
+    const totalViews = cats.reduce((s, g) => s + g.views, 0);
+    const metric = prefs.catSort === "views" ? (g) => g.views : (g) => g.clips;
+    const max = Math.max(1, ...cats.map(metric));
+    const shown = catShowAll ? cats : cats.slice(0, CAT_TOP);
+    if (catFilter !== null && !cats.some((g) => g.name === catFilter)) catFilter = null;
+
+    $("#catCount").textContent = `${cats.length} ${cats.length === 1 ? "Kategorie" : "Kategorien"}`;
+    $("#catToggle").setAttribute("aria-expanded", String(prefs.catOpen));
+    panel.classList.toggle("closed", !prefs.catOpen);
+    $$("[data-catsort]").forEach((b) => b.classList.toggle("active", b.dataset.catsort === prefs.catSort));
+
+    const note = $("#catFilterNote");
+    note.hidden = catFilter === null;
+    if (catFilter !== null) fill(note, "Hervorgehoben: ", el("b", {}, catFilter || "Ohne Kategorie"), " ",
+      el("button", { type: "button", class: "btn small-btn", onclick: () => setCatFilter(null) }, "Aufheben"));
+
+    fill($("#catList"), shown.map((g, i) => {
+      const mine = avgTierLabel(g.mine), chat = avgTierLabel(g.chat);
+      const share = prefs.catSort === "views" ? (g.views / totalViews) * 100 : (g.clips / total) * 100;
+      const active = catFilter === g.name;
+      return el("li", {},
+        el("button", {
+          type: "button", class: `cat-row${active ? " active" : ""}`, "aria-pressed": String(active),
+          title: `${g.name || "Ohne Kategorie"} – klicken, um diese Clips hervorzuheben`,
+          onclick: () => setCatFilter(active ? null : g.name),
+        },
+          el("span", { class: "cat-rank" }, String(i + 1)),
+          el("span", { class: "cat-name" }, g.name || "Ohne Kategorie"),
+          el("span", { class: "cat-bar", "aria-hidden": "true" }, el("span", { style: `width:${(metric(g) / max) * 100}%` })),
+          el("span", { class: "cat-num" }, el("b", {}, String(g.clips)), g.clips === 1 ? " Clip" : " Clips"),
+          el("span", { class: "cat-num" }, el("b", {}, fmtNum(g.views)), " Aufrufe"),
+          el("span", { class: "cat-share" }, `${share.toLocaleString("de-DE", { maximumFractionDigits: share < 10 ? 1 : 0 })} %`),
+          el("span", { class: "cat-tiers" },
+            mine ? el("span", { class: "tpill", style: `background:${mine.color}`, title: `Dein Ø aus ${mine.n} Clips` }, `Du ${mine.label}`) : null,
+            chat ? el("span", { class: "tpill", style: `background:${chat.color}`, title: `Chat-Ø aus ${chat.n} Clips` }, `Chat ${chat.label}`) : null),
+          el("span", { class: "cat-top" }, el("span", { class: "muted" }, "Top: "), `#${g.top.rank} ${g.top.title}`),
+        ));
+    }));
+    const more = $("#catMore");
+    more.hidden = cats.length <= CAT_TOP;
+    more.textContent = catShowAll ? "Weniger anzeigen" : `Alle ${cats.length} Kategorien anzeigen`;
+  }
+
+  function setCatFilter(name) {
+    catFilter = name;
+    render();
+  }
+
   function render() {
+    renderCategories();
     renderTiers();
     renderPool();
     renderCompare();
@@ -1118,6 +1204,9 @@
     render();
   };
   $$("#sortSeg button").forEach((b) => (b.onclick = () => { prefs.poolSort = b.dataset.sort; savePrefs(); render(); }));
+  $$("[data-catsort]").forEach((b) => (b.onclick = () => { prefs.catSort = b.dataset.catsort; savePrefs(); render(); }));
+  $("#catToggle").onclick = () => { prefs.catOpen = !prefs.catOpen; savePrefs(); renderCategories(); };
+  $("#catMore").onclick = () => { catShowAll = !catShowAll; renderCategories(); };
   $("#addTierBtn").onclick = () => {
     closeMenu();
     state.tiers.push({ id: uid(), label: "Neu", color: COLORS[state.tiers.length % COLORS.length], items: [] });
